@@ -1,0 +1,3 @@
+# CRTを静的リンクにする。C++側の /MT に合わせ、EXE単体で配布できるようにする
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

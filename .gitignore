@@ -1,0 +1,5 @@
+/target/
+/build/
+/bin_win/
+/bin_linux/
+/.claude/settings.local.json

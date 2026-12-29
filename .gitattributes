@@ -1,0 +1,3 @@
+# WSL でも読むので、行末は LF にする
+Makefile text eol=lf
+*.sh text eol=lf

@@ -6,6 +6,9 @@
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 use crate::axis::TimeAxis;
 
+// 欠測の塊を省いた表の、1塊の行数。C++版の HS_SPARSE_ROWS
+pub const SPARSE_ROWS: usize = 4096;
+
 //---------------------------------------------------------------------------------------------------------------------
 //	目的:	引数かデータの不正
 //---------------------------------------------------------------------------------------------------------------------
@@ -221,18 +224,29 @@ impl Channel {
 	}
 }
 
+//---------------------------------------------------------------------------------------------------------------------
+//	目的:	欠測の塊を省いた表の、塊の表。記録値は、持っている塊を順に詰めた後ろに、欠測の行の塊を1つ置いたもの
+//---------------------------------------------------------------------------------------------------------------------
+#[derive(Clone, Copy, Debug)]
+pub struct Sparse<'a> {
+	pub chunks: &'a [i64], // 塊ごとの、記録値の中の最初の行。欠測の塊は stored
+	pub stored: i64,       // 持っている行の数
+}
+
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 // [機能]	DataView の宣言、展開後の計測データの参照。大きさの整合は作るときに確かめる
 // [備考]	周波数の違うグループの表では、位置で決まるステップの番号を、axis で行の番号に直して読む。
-//			axis がなければ、ステップの番号がそのまま行の番号になる
+//			axis がなければ、ステップの番号がそのまま行の番号になる。
+//			行の番号を記録値の中の番地にするのは、row_top と runs だけ
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 #[derive(Clone, Copy, Debug)]
 pub struct DataView<'a> {
-	raw: &'a [u8],          // 記録値。行の数 × step_size byte
-	step_size: usize,       // 1行の大きさ [byte]
-	abs_steps: i64,         // 全ステップ数
-	steps: i64,             // 遅れの補正で使えるステップ数。遅れの幅がデータより長いと負
-	axis: Option<TimeAxis>, // 表の行の時間軸。None なら1行が1ステップ
+	raw: &'a [u8],              // 記録値。密なら行の数 × step_size byte
+	step_size: usize,           // 1行の大きさ [byte]
+	abs_steps: i64,             // 全ステップ数
+	steps: i64,                 // 遅れの補正で使えるステップ数。遅れの幅がデータより長いと負
+	axis: Option<TimeAxis>,     // 表の行の時間軸。None なら1行が1ステップ
+	sparse: Option<Sparse<'a>>, // 欠測の塊を省いた表の、塊の表。None なら密
 }
 
 // 実数を整数にする。C++版の HsFtol と同じで、非数と範囲外は 0
@@ -280,6 +294,28 @@ pub(crate) fn step_index(abs_steps: i64, steps: i64, delay: i64, pos: i64, corre
 	}
 }
 
+// 塊の表が、行の数と記録値の大きさに合うか。記録値には held 行まで収まるとする
+fn check_sparse(sparse: &Sparse, rows: i64, held: usize) -> bool {
+	let (Ok(rows), Ok(stored)) = (usize::try_from(rows), usize::try_from(sparse.stored)) else {
+		return false;
+	};
+	// 欠測の行が少なくとも1つあること
+	if stored >= held || sparse.chunks.len() != rows.div_ceil(SPARSE_ROWS) {
+		return false;
+	}
+	sparse.chunks.iter().enumerate().all(|(i, &top)| {
+		let len = (rows - i * SPARSE_ROWS).min(SPARSE_ROWS);
+		// 持っている塊は持っている行の中、欠測の塊は欠測の行の先頭
+		usize::try_from(top).is_ok_and(|top| {
+			if top < stored {
+				len <= stored - top
+			} else {
+				top == stored && len <= held - top
+			}
+		})
+	})
+}
+
 // steps の下限。遅れは32bitなので、正しいデータではこれを下回らない
 const MIN_STEPS: i64 = -(1 << 40);
 
@@ -306,9 +342,30 @@ impl<'a> DataView<'a> {
 		steps: i64,
 		axis: Option<TimeAxis>,
 	) -> Result<Self, DataError> {
+		Self::with_sparse(raw, step_size, abs_steps, steps, axis, None)
+	}
+
+	// with_axis と同じ。sparse があれば、raw は欠測の塊を省いた表とする
+	pub fn with_sparse(
+		raw: &'a [u8],
+		step_size: usize,
+		abs_steps: i64,
+		steps: i64,
+		axis: Option<TimeAxis>,
+		sparse: Option<Sparse<'a>>,
+	) -> Result<Self, DataError> {
 		let rows = axis.map_or(abs_steps, |a| a.rows());
-		let needed = usize::try_from(rows).ok().and_then(|n| n.checked_mul(step_size));
-		if step_size == 0 || !(MIN_STEPS..=abs_steps).contains(&steps) || needed.is_none_or(|n| n > raw.len()) {
+		if step_size == 0 || !(MIN_STEPS..=abs_steps).contains(&steps) {
+			return Err(DataError::BadLayout);
+		}
+		let fits = match &sparse {
+			Some(sparse) => check_sparse(sparse, rows, raw.len() / step_size),
+			None => usize::try_from(rows)
+				.ok()
+				.and_then(|n| n.checked_mul(step_size))
+				.is_some_and(|n| n <= raw.len()),
+		};
+		if !fits {
 			return Err(DataError::BadLayout);
 		}
 		Ok(Self {
@@ -317,12 +374,10 @@ impl<'a> DataView<'a> {
 			abs_steps,
 			steps,
 			axis,
+			sparse,
 		})
 	}
 
-	pub fn raw(&self) -> &'a [u8] {
-		self.raw
-	}
 	pub fn step_size(&self) -> usize {
 		self.step_size
 	}
@@ -334,6 +389,107 @@ impl<'a> DataView<'a> {
 	}
 	pub fn axis(&self) -> Option<TimeAxis> {
 		self.axis
+	}
+	// true:欠測の塊を省いた表
+	#[inline(always)]
+	pub fn is_sparse(&self) -> bool {
+		self.sparse.is_some()
+	}
+
+	// 行の先頭の番地。row は行の数未満
+	#[inline(always)]
+	pub(crate) fn row_top(&self, row: usize) -> usize {
+		let row = match &self.sparse {
+			None => row,
+			Some(sparse) => sparse.chunks[row / SPARSE_ROWS] as usize + row % SPARSE_ROWS,
+		};
+		row * self.step_size
+	}
+
+	// 行 row の先頭から、隙間なく並ぶ行の数。max 以下。欠測の塊は塊の終わりまで
+	#[inline(always)]
+	fn run_length(&self, row: usize, max: usize) -> usize {
+		let Some(sparse) = &self.sparse else { return max };
+		let mut chunk = row / SPARSE_ROWS;
+		let mut length = SPARSE_ROWS - row % SPARSE_ROWS;
+		if sparse.chunks[chunk] < sparse.stored {
+			// 持っている塊が隙間なく続く間
+			while length < max
+				&& sparse
+					.chunks
+					.get(chunk + 1)
+					.is_some_and(|&next| next < sparse.stored && next == sparse.chunks[chunk] + SPARSE_ROWS as i64)
+			{
+				chunk += 1;
+				length += SPARSE_ROWS;
+			}
+		}
+		length.min(max)
+	}
+
+	// 行 [from, to) を、隙間なく並ぶ区間の (最初の行, 行の数) に分ける。密な表では1つになる
+	#[inline(always)]
+	pub(crate) fn runs(&self, from: usize, to: usize) -> impl Iterator<Item = (usize, usize)> {
+		let mut row = from;
+		std::iter::from_fn(move || {
+			(row < to).then(|| {
+				let run = (row, self.run_length(row, to - row));
+				row += run.1;
+				run
+			})
+		})
+	}
+
+	// runs の区間の、各行の offset から size byte の値を含む記録値。step_size ごとに区切って使う
+	#[inline(always)]
+	pub(crate) fn span(&self, (row, count): (usize, usize), offset: usize, size: usize) -> &'a [u8] {
+		let top = self.row_top(row) + offset;
+		&self.raw[top..top + (count - 1) * self.step_size + size]
+	}
+
+	// 行 row が欠測の塊の中なら true
+	#[inline(always)]
+	pub(crate) fn is_blank(&self, row: usize) -> bool {
+		self.sparse
+			.is_some_and(|sparse| sparse.chunks[row / SPARSE_ROWS] >= sparse.stored)
+	}
+
+	// 欠測の行の値。密な表なら None
+	pub(crate) fn blank_value(&self, ch: &Channel) -> Option<f64> {
+		struct Value<'a>(&'a [u8]);
+		impl ReaderVisitor for Value<'_> {
+			type Output = f64;
+			fn visit<R: Fn(&[u8]) -> f64>(self, size: usize, read: R) -> f64 {
+				read(&self.0[..size])
+			}
+		}
+		let top = self.sparse?.stored as usize * self.step_size + ch.offset;
+		Some(ch.with_reader(Value(&self.raw[top..])))
+	}
+
+	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+	// [関数]	DataView::blank_run
+	// [機能]	表示位置 pos から、読む値が欠測の行の値になる点が何個続くかを返す
+	// [引数]	ch		: チャンネル。check_channel で確かめたもの
+	//			pos		: 表示位置
+	//			max		: 返す数の上限。pos + max が i64 に収まること
+	//			correct	: true:遅れの補正をする
+	// [戻値]	点数。分からなければ 0
+	// [備考]	C++版の CHsDataMF::GetBlankRun と同じ。時間軸のある表では 0
+	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+	pub(crate) fn blank_run(&self, ch: &Channel, pos: i64, max: i64, correct: bool) -> i64 {
+		if self.sparse.is_none() || self.axis.is_some() || max <= 0 {
+			return 0;
+		}
+		let (mid, tail, shift) = self.plain_range(ch, (pos, pos + max), correct);
+		if mid != pos || tail <= pos {
+			return 0;
+		}
+		let row = (pos + shift) as usize;
+		if !self.is_blank(row) {
+			return 0;
+		}
+		self.run_length(row, (tail - pos) as usize) as i64
 	}
 
 	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -418,9 +574,10 @@ impl<'a> DataView<'a> {
 	}
 
 	// 続いた位置の工学値を out に入れる。有効範囲は調べない。データがなければ 0
+	#[inline]
 	pub(crate) fn read(&self, ch: &Channel, pos: i64, correct: bool, out: &mut [f64]) {
-		struct ReadRows<'a>(&'a [u8], usize, &'a mut [f64]);
-		impl ReaderVisitor for ReadRows<'_> {
+		struct ReadDense<'a>(&'a [u8], usize, &'a mut [f64]);
+		impl ReaderVisitor for ReadDense<'_> {
 			type Output = ();
 			#[inline(always)]
 			fn visit<R: Fn(&[u8]) -> f64>(self, size: usize, read: R) {
@@ -429,13 +586,13 @@ impl<'a> DataView<'a> {
 				}
 			}
 		}
-		// 全部が丸めのない区間なら、続けて読む
+		// 密な表で全部が丸めのない区間なら、続けて読む。疎な表は、下で並んでいる行ごとに読む
 		let count = out.len() as i64;
 		let (mid, tail, shift) = self.plain_range(ch, (pos, pos + count), correct);
-		if self.axis.is_none() && mid == pos && tail == pos + count && count > 0 {
+		if self.axis.is_none() && self.sparse.is_none() && mid == pos && tail == pos + count && count > 0 {
 			let top = (pos + shift) as usize * self.step_size + ch.offset;
 			let end = top + (count - 1) as usize * self.step_size + ch.data_type.size();
-			ch.with_reader(ReadRows(&self.raw[top..end], self.step_size, out));
+			ch.with_reader(ReadDense(&self.raw[top..end], self.step_size, out));
 			return;
 		}
 		out.fill(0.0);
@@ -449,13 +606,14 @@ impl<'a> DataView<'a> {
 
 	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 	// [関数]	DataView::for_each_row
-	// [機能]	続いた行の工学値を順に渡す。有効範囲は調べない
+	// [機能]	隙間なく並ぶ行の工学値を順に渡す。有効範囲は調べない
 	// [引数]	ch		: チャンネル。check_channel で確かめたもの
-	//			rows	: 行の範囲(最初、最後の次)。表の中であること
+	//			rows	: 行の範囲(最初、最後の次)。表の中の、runs の1区間であること
 	//			f		: 値を受け取る関数
 	// [戻値]	なし
 	// [備考]	時間軸や遅れは見ない。型ごとに展開される
 	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+	#[inline(always)]
 	pub(crate) fn for_each_row(&self, ch: &Channel, rows: (i64, i64), f: impl FnMut(f64)) {
 		struct Rows<'a, F>(&'a DataView<'a>, usize, (i64, i64), F);
 		impl<F: FnMut(f64)> ReaderVisitor for Rows<'_, F> {
@@ -464,9 +622,11 @@ impl<'a> DataView<'a> {
 			fn visit<R: Fn(&[u8]) -> f64>(mut self, size: usize, read: R) {
 				let (from, to) = self.2;
 				if from < to {
-					let top = from as usize * self.0.step_size + self.1;
-					let end = top + (to - from - 1) as usize * self.0.step_size + size;
-					for p in self.0.raw[top..end].chunks(self.0.step_size) {
+					for p in self
+						.0
+						.span((from as usize, (to - from) as usize), self.1, size)
+						.chunks(self.0.step_size)
+					{
 						(self.3)(read(p));
 					}
 				}
@@ -482,8 +642,16 @@ impl<'a> DataView<'a> {
 			type Output = ();
 			#[inline(always)]
 			fn visit<R: Fn(&[u8]) -> f64>(self, size: usize, read: R) {
-				for (&step, v) in self.2.iter().zip(self.3) {
-					*v = read(&self.0.raw[step * self.0.step_size + self.1..][..size]);
+				let ReadSteps(data, offset, steps, out) = self;
+				// 密な表では、内側のループで塊の表を調べない
+				if data.sparse.is_none() {
+					for (&step, v) in steps.iter().zip(out) {
+						*v = read(&data.raw[step * data.step_size + offset..][..size]);
+					}
+				} else {
+					for (&step, v) in steps.iter().zip(out) {
+						*v = read(&data.raw[data.row_top(step) + offset..][..size]);
+					}
 				}
 			}
 		}
@@ -550,20 +718,20 @@ impl<F: FnMut(f64), const VALID_ONLY: bool> ReaderVisitor for ForEachValue<'_, F
 						(from, to) = (step, step + 1);
 					}
 				}
-				emit(&data.raw[row as usize * data.step_size + ch.offset..]);
+				emit(&data.raw[data.row_top(row as usize) + ch.offset..]);
 			}
 			return;
 		}
 		let (mid, tail, shift) = data.plain_range(ch, (self.pos, self.end), self.correct);
-		let edge = |pos| data.step_index(ch, pos, self.correct) as usize * data.step_size + ch.offset;
+		let edge = |pos| data.row_top(data.step_index(ch, pos, self.correct) as usize) + ch.offset;
 		for pos in self.pos..mid {
 			emit(&data.raw[edge(pos)..]);
 		}
 		if mid < tail {
-			let top = (mid + shift) as usize * data.step_size + ch.offset;
-			let end = top + (tail - mid - 1) as usize * data.step_size + size;
-			for p in data.raw[top..end].chunks(data.step_size) {
-				emit(p);
+			for run in data.runs((mid + shift) as usize, (tail + shift) as usize) {
+				for p in data.span(run, ch.offset, size).chunks(data.step_size) {
+					emit(p);
+				}
 			}
 		}
 		for pos in tail..self.end {

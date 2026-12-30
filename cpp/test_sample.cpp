@@ -100,6 +100,14 @@ bool MakeSample(CHsDataMF& data, const SampleSpec& spec, bool bDelay, int nShift
 			anGroup.Add(nUnit % nGroups);
 		}
 	}
+	// 2番目のグループだけ遅れを大きくする。同じ時間軸のグループで、最大の遅れが違うようになる
+	for (int i = 0; bDelay && i < static_cast<int>(aCh.GetSize()); ++i)
+	{
+		if (anGroup[i] == 1)
+		{
+			aCh[i].SetDelay(aCh[i].GetDelay() + 2.5f);
+		}
+	}
 	CHsDWordArray		adwStep;
 	CHsScaleDataArray	aOffset	= aCh;
 	if (!CHsDataMF::MakeGroupOffsets(aOffset, anGroup, nGroups, adwStep))
@@ -112,6 +120,17 @@ bool MakeSample(CHsDataMF& data, const SampleSpec& spec, bool bDelay, int nShift
 		[&](const SampleGroup& a, const SampleGroup& b) { return Hz(a) < Hz(b); });
 	CHsArray<HsDataGroupInput>	aInput;
 	uint32_t					dwSeed	= 99;
+	// 疎な表の欠測の行。実数は非数、ほかは -999 で、チャンネルの有効範囲によって中にも外にもなる
+	std::vector<std::vector<uint8_t>>	aBlank(static_cast<size_t>(nGroups));
+	for (int g = 0; g < nGroups; ++g)
+	{
+		aBlank[static_cast<size_t>(g)].resize(adwStep[g]);
+	}
+	for (int i = 0; i < static_cast<int>(aOffset.GetSize()); ++i)
+	{
+		aOffset[i].SetValue(aBlank[static_cast<size_t>(anGroup[i])].data(),
+			aOffset[i].GetDataType() == HS_TMD_TYPE_R32 ? std::numeric_limits<double>::quiet_NaN() : -999.0);
+	}
 	if (!aInput.SetSize(nGroups))
 	{
 		return false;
@@ -136,6 +155,13 @@ bool MakeSample(CHsDataMF& data, const SampleSpec& spec, bool bDelay, int nShift
 		}
 		for (int64_t r = 0; r < nRows; ++r)
 		{
+			// 欠測の塊。グループごとに違う並びにする
+			if (spec.bSparse && (r / HS_SPARSE_ROWS * 7 + g * 3) % 5 < 2)
+			{
+				std::copy(aBlank[static_cast<size_t>(g)].begin(), aBlank[static_cast<size_t>(g)].end(),
+					input.abData.GetData() + r * adwStep[g]);
+				continue;
+			}
 			for (int i = 0; i < static_cast<int>(aOffset.GetSize()); ++i)
 			{
 				if (anGroup[i] == g)
@@ -157,5 +183,16 @@ bool MakeSample(CHsDataMF& data, const SampleSpec& spec, bool bDelay, int nShift
 	HSS_TMD_HEADER	header	= base.GetFileHeader();
 	header.fSmpRate		= static_cast<float>(top.dRate);
 	header.cSmpRateType	= static_cast<int8_t>(top.nType);
-	return data.AssignGroups(header, aCh, anGroup, aInput, spec.nSteps) == EHsLoadResult::Ok;
+	if (data.AssignGroups(header, aCh, anGroup, aInput, spec.nSteps) != EHsLoadResult::Ok)
+	{
+		return false;
+	}
+	for (int g = 0; spec.bSparse && g < nGroups; ++g)
+	{
+		if (!data.MakeSparse(g, aBlank[static_cast<size_t>(g)].data()))
+		{
+			return false;
+		}
+	}
+	return data.IsSparse() == spec.bSparse;
 }

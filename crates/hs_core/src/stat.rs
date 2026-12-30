@@ -178,8 +178,12 @@ pub fn add(
 			}
 			// 集計の途中の値はローカル変数に写して、内側のループで更新する
 			let (mut v, mut valid) = (*value, *n);
-			let buf = &mut buf[..count as usize];
-			part.data.read(&ch, part.pos + top, correct, buf);
+			let mut pos = part.pos + top;
+			if part.data.is_sparse() {
+				pos = skip_blank(&part.data, &ch, pos, pos + count, correct);
+			}
+			let buf = &mut buf[..(part.pos + top + count - pos) as usize];
+			part.data.read(&ch, pos, correct, buf);
 			for &x in buf.iter() {
 				if ch.is_valid(x) {
 					v.sum += x;
@@ -194,6 +198,20 @@ pub fn add(
 		top += block;
 	}
 	Ok(())
+}
+
+// [pos, end) の先頭の欠測の塊を、欠測の値が有効範囲の外なら飛ばした位置を返す。
+// 密な表の集計に展開されると遅くなるので、分けておく
+#[inline(never)]
+fn skip_blank(data: &DataView, ch: &Channel, mut pos: i64, end: i64, correct: bool) -> i64 {
+	while pos < end {
+		let blank = data.blank_run(ch, pos, end - pos, correct);
+		if blank == 0 || data.value(ch, pos, correct).is_some() {
+			break;
+		}
+		pos += blank;
+	}
+	pos
 }
 
 // 合計と点数から、平均と標準偏差を求める

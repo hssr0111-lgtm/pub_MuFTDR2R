@@ -28,6 +28,7 @@ struct SampleSpec
 {
 	std::vector<SampleGroup>	aGroup;		// グループ。空なら、グループのないデータ
 	int64_t						nSteps;		// 共通の時間軸のステップ数
+	bool						bSparse	= false;	// true:欠測の塊を作って省く。グループを1つ以上指定すること
 };
 
 // データを作る。strDir は一時ファイルを置くフォルダーで、同時に動くほかの照合と分けること

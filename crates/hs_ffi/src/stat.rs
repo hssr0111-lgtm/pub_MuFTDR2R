@@ -22,7 +22,7 @@ pub struct HsrStatPart {
 
 // 並びが C++ の HsStatSegment、EHsStatKind と同じであることを、コンパイル時に確かめる
 const _: () = {
-	assert!(size_of::<HsrStatPart>() == 88 && offset_of!(HsrStatPart, pos) == 72);
+	assert!(size_of::<HsrStatPart>() == 112 && offset_of!(HsrStatPart, pos) == 96);
 	assert!(size_of::<Segment>() == 16 && offset_of!(Segment, range) == 8);
 	assert!(
 		size_of::<StatValues>() == 48 && offset_of!(StatValues, stdev) == 24 && offset_of!(StatValues, sum2) == 40

@@ -90,69 +90,11 @@ namespace
 	}
 
 	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-	// [関数]	Frequency
-	// [機能]	周波数のフィルター。FFT をして、通さない区画を 0 にしてから逆変換する
-	// [引数]	元のC++版と同じ
-	// [戻値]	Ok、NoMemory、Canceled
-	// [備考]	点数が MAX_FFT_POINTS を超えるときは NoMemory
-	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-	EHsAnalResult Frequency(const CHsDataMF& data, const HsFilterParam& param, int64_t nStart, int64_t nSteps,
-		CHsFloatArray& afV, IHsProgress* pProgress)
-	{
-		if (nSteps > MAX_FFT_POINTS)
-		{
-			return EHsAnalResult::NoMemory;
-		}
-		// FFT の点数(nSteps の2倍以上の2のべき)と、開始位置の1点前からの値------------------------------
-		int	nFft	= 2;
-		while (nFft < nSteps * 2)
-		{
-			nFft *= 2;
-		}
-		const HsrData		view	= HsRustData(data, param.nChannel);
-		const HsrChannel	channel	= HsRustChannel(data, param.nChannel);
-		CHsFloatArray		afSrc;
-		if (!afV.SetSize(nFft) || !afSrc.SetSize(nSteps + 1)
-			|| !hsr_filter_read(&view, &channel, nStart - 1, 0, afSrc.GetData(), nSteps + 1))
-		{
-			return EHsAnalResult::NoMemory;
-		}
-		// 無効な区間を補間したデータの作成---------------------------------------------------------
-		for (int64_t i = 0; i < nSteps; )
-		{
-			if (!Notify(pProgress, i, nSteps))
-			{
-				return EHsAnalResult::Canceled;
-			}
-			i = hsr_filter_fill_gaps(afSrc.GetData(), channel.fMinLimit, channel.fMaxLimit, i, afV.GetData(), nSteps);
-			if (i < 0)
-			{
-				return EHsAnalResult::NoMemory;
-			}
-		}
-		FillOutside(afV, nSteps);		// 元のC++版の関数。端で折り返した値で埋める
-		// 変換して、通さない区画を消してから逆変換する。余分に足した点は捨てる---------------------
-		const int	nKind	= param.eType == EHsFilterType::LowPass ? 0 : param.eType == EHsFilterType::HighPass ? 1 : 2;
-		CHsFftWork	work;
-		if (!HsRealFFT(afV.GetData(), nFft, false, work)
-			|| !hsr_filter_cut(afV.GetData(), nFft, data.GetSmpRateHz(), nKind, param.dValue1, param.dValue2))
-		{
-			return EHsAnalResult::NoMemory;
-		}
-		if (pProgress && !pProgress->OnProgress(0, 1))
-		{
-			return EHsAnalResult::Canceled;
-		}
-		const bool	bOk	= HsRealFFT(afV.GetData(), nFft, true, work) && afV.SetSize(nSteps);
-		return bOk ? EHsAnalResult::Ok : EHsAnalResult::NoMemory;
-	}
-
-	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 	// [関数]	Calculus
 	// [機能]	微分と積分
 	// [引数]	元のC++版と同じ
 	// [戻値]	Ok、NoMemory、Canceled
-	// [備考]	旧版は最後の1点を計算しない。微分は先頭が 0、積分は末尾が 0 のまま。
+	// [備考]	微分で、データの先頭は前の点がないので、次の点の結果と同じにする。
 	//			積分は足す順番で結果が変わるので、1スレッドで行う
 	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 	EHsAnalResult Calculus(const CHsDataMF& data, const HsFilterParam& param, int64_t nStart, int64_t nSteps,
@@ -169,17 +111,30 @@ namespace
 		{
 			return EHsAnalResult::NoMemory;
 		}
-		const bool	bDone	= ForBlocks(nSteps - 1, BlockSize(nSteps - 1, NOTIFY_UNIT, nUse), nUse, pProgress, nSteps,
-			[&](int64_t nFrom, int64_t nTo, int nThread)
+		// nFrom の点から nCount 個の結果を求める。微分は、1つ前の点から読む
+		const auto	Calc	= [&](int64_t nFrom, int64_t nCount, int nThread)
 		{
 			float*	pSrc	= afSrc.GetData() + (NOTIFY_UNIT + 1) * nThread;
-			if (!hsr_filter_read(&view, &channel, nStart + nFrom, 0, pSrc, nTo - nFrom + 1)
+			if (!hsr_filter_read(&view, &channel, nStart + nFrom - (bDiff ? 1 : 0), 0, pSrc, nCount + (bDiff ? 1 : 0))
 				|| !hsr_filter_calculus(pSrc, channel.fMinLimit, channel.fMaxLimit, param.dValue1,
-					bDiff ? nullptr : &dSum, afV.GetData() + nFrom + (bDiff ? 1 : 0), nTo - nFrom))
+					bDiff ? nullptr : &dSum, afV.GetData() + nFrom, nCount))
 			{
 				bFailed = true;
 			}
-		});
+		};
+		// 微分の先頭の点は、前の点がないこともあるので、後で決める
+		const int64_t	nTop	= bDiff ? 1 : 0;
+		const int64_t	nCalc	= nSteps - nTop;
+		const bool		bDone	= ForBlocks(nCalc, BlockSize(nCalc, NOTIFY_UNIT, nUse), nUse, pProgress, nSteps,
+			[&](int64_t nFrom, int64_t nTo, int nThread) { Calc(nTop + nFrom, nTo - nFrom, nThread); });
+		if (bDone && bDiff && nStart > 0)
+		{
+			Calc(0, 1, 0);
+		}
+		else if (bDone && bDiff && nSteps > 1)
+		{
+			afV[0] = afV[1];
+		}
 		return !bDone ? EHsAnalResult::Canceled : bFailed ? EHsAnalResult::NoMemory : EHsAnalResult::Ok;
 	}
 }
@@ -261,7 +216,7 @@ EHsAnalResult HsApplyFilter(CHsDataMF& data, const HsFilterParam& param, const c
 	case EHsFilterType::LowPass:
 	case EHsFilterType::HighPass:
 	case EHsFilterType::BandPass:
-		eResult = Frequency(input, calc, nFrom, nTo - nFrom, afRes, pProgress);
+		eResult = Frequency(input, calc, nFrom, nTo - nFrom, afRes, pProgress, nThreads);
 		break;
 	default:
 		eResult = Calculus(input, calc, nFrom, nTo - nFrom, afRes, pProgress, nThreads);
@@ -298,9 +253,26 @@ EHsAnalResult HsApplyFilter(CHsDataMF& data, const HsFilterParam& param, const c
 	{
 		return EHsAnalResult::BadArgument;		// TAGの前後の空白などで見つからない
 	}
-	// 違うグループのチャンネル(共通の時間軸を除く)に書き戻すときは、引き伸ばしてから書く
-	const bool	bSameGroup	= bRows && work.GetChannelGroup(nDst) == nGroup;
-	if (!bSameGroup && !work.IsCommonAxisChannel(nDst))
+	// 時間軸の違うチャンネル(共通の時間軸を除く)に書き戻すときは、引き伸ばしてから書く。
+	// ほかは、書き戻す先が疎な表なら、そのグループだけを先に密にする
+	const bool	bSameAxis	= bRows && work.IsGrouped()
+		&& work.GetGroup(work.GetChannelGroup(nDst)).IsSameAxis(data.GetGroup(nGroup));
+	const bool	bExpand		= !bSameAxis && !work.IsCommonAxisChannel(nDst);
+	if (!bExpand)
+	{
+		CHsIntArray	anDst;
+		if (anDst.Add(nDst) < 0)
+		{
+			return EHsAnalResult::NoMemory;
+		}
+		const EHsLoadResult	eDense	= work.AskMakeDense(anDst, pProgress);
+		if (eDense != EHsLoadResult::Ok)
+		{
+			return eDense == EHsLoadResult::Canceled ? EHsAnalResult::Canceled : EHsAnalResult::NoMemory;
+		}
+	}
+	const bool	bSameGroup	= bSameAxis && work.IsGrouped();
+	if (bExpand)
 	{
 		const EHsLoadResult	eExpand	= work.AskExpandGroups(pProgress);
 		if (eExpand != EHsLoadResult::Ok)
@@ -312,6 +284,8 @@ EHsAnalResult HsApplyFilter(CHsDataMF& data, const HsFilterParam& param, const c
 	// 結果の書き込み===============================================================================
 	// 書く先と範囲。同じグループなら行の単位。共通の時間軸のチャンネルに行の結果を書くときは、位置の範囲にする
 	CHsDataMF			out;
+	CHsDataMF			from;					// 元のチャンネルが書き先と別の表のときの、元の表
+	const CHsDataMF*	pSource		= nullptr;	// 元の値を読むデータ
 	int					nSrcCol		= ch;
 	int					nDstCol		= nDst;
 	int64_t				nWriteFrom	= nFrom;
@@ -319,10 +293,14 @@ EHsAnalResult HsApplyFilter(CHsDataMF& data, const HsFilterParam& param, const c
 	const CHsDataGroup*	pMap		= nullptr;		// 位置から行にするときのグループ
 	if (bSameGroup)
 	{
-		if (!out.AssignGroupView(work, nGroup))
+		const int	nDstGroup	= work.GetChannelGroup(nDst);
+		const int	nSrcGroup	= work.GetChannelGroup(ch);
+		if (!out.AssignGroupView(work, nDstGroup)
+			|| (nSrcGroup != nDstGroup && !from.AssignGroupView(work, nSrcGroup)))
 		{
 			return EHsAnalResult::NoMemory;
 		}
+		pSource	= nSrcGroup != nDstGroup ? &from : nullptr;
 		nSrcCol	= work.GetGroupColumn(ch);
 		nDstCol	= work.GetGroupColumn(nDst);
 	}
@@ -334,15 +312,20 @@ EHsAnalResult HsApplyFilter(CHsDataMF& data, const HsFilterParam& param, const c
 	}
 	// 書く表と、元のチャンネル
 	const CHsDataMF&	target	= bSameGroup ? out : work;
-	const bool			bOther	= work.IsGrouped() && work.GetChannelGroup(ch) != work.GetChannelGroup(nDst);
+	const CHsDataMF&	source	= pSource ? *pSource : target;
+	const bool			bOther	= pSource != nullptr
+		|| (!bSameGroup && work.IsGrouped() && work.GetChannelGroup(ch) != work.GetChannelGroup(nDst));
 	HsrFilterTarget		info	= {};
 	info.data			= bSameGroup ? HsRustTable(out) : HsRustData(work, nDst);
-	info.other			= bOther ? HsRustData(work, ch) : HsrData{};
-	info.source			= HsRustChannel(target, nSrcCol);
+	if (bOther)
+	{
+		info.other		= pSource ? HsRustTable(source) : HsRustData(work, ch);
+	}
+	info.source			= HsRustChannel(source, nSrcCol);
 	info.dest			= HsRustChannel(target, nDstCol);
 	info.valueRows		= pMap ? HsRustTimeAxis(*pMap) : HsrTimeAxis{};
 	info.nValueFirst	= nFrom;
-	info.nSame			= nDstCol == nSrcCol;
+	info.nSame			= !bOther && nDstCol == nSrcCol;
 	// 遅れのあるチャンネルがあると、遅れ補正をする書き込みで複数の点が同じ行になることがあるので、順に書く。
 	// なければ、まとまりごとに書く行だけを渡す。スレッドの間で重ならない
 	uint8_t* const		pRaw		= const_cast<uint8_t*>(info.data.pRaw);	// work は変更できる。書くための関数がない

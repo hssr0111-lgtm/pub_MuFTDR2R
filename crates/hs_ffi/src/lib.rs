@@ -14,7 +14,7 @@ mod integ;
 mod stat;
 
 use hs_core::axis::TimeAxis;
-use hs_core::data::{Channel, DataType, DataView};
+use hs_core::data::{Channel, DataType, DataView, Sparse};
 
 //---------------------------------------------------------------------------------------------------------------------
 //	目的:	周波数の違うグループの行の時間軸
@@ -40,6 +40,9 @@ pub struct HsrData {
 	pub abs_steps: i64,    // 全ステップ数
 	pub steps: i64,        // 遅れの補正で使えるステップ数。遅れの幅がデータより長いと負
 	pub axis: HsrTimeAxis, // 記録値がグループの表のとき、その行の時間軸
+	pub chunk: *const i64, // 欠測の塊を省いた表の、塊ごとの最初の行。密なら null
+	pub chunks: i64,       // 塊の数。0 なら密
+	pub stored: i64,       // 持っている行の数
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -61,7 +64,8 @@ pub struct HsrChannel {
 // 並びが HsRust.h と同じであることを、コンパイル時に確かめる
 const _: () = {
 	assert!(size_of::<HsrTimeAxis>() == 32 && offset_of!(HsrTimeAxis, rows) == 24);
-	assert!(size_of::<HsrData>() == 72 && offset_of!(HsrData, axis) == 40);
+	assert!(size_of::<HsrData>() == 96 && offset_of!(HsrData, axis) == 40);
+	assert!(offset_of!(HsrData, chunk) == 72 && offset_of!(HsrData, stored) == 88);
 	assert!(size_of::<HsrChannel>() == 40 && offset_of!(HsrChannel, scale_a) == 24);
 };
 
@@ -91,16 +95,30 @@ fn to_channel(src: &HsrChannel) -> Option<Channel> {
 // [関数]	to_view
 // [機能]	計測データの参照を作る
 // [引数]	src	: C++ から渡された参照
-// [戻値]	参照。大きさが合わなければ None
-// [備考]	なし
+// [戻値]	参照。大きさや塊の表が合わなければ None
+// [備考]	塊の番号と範囲は、ここで1回だけ調べる
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 /// # Safety
-/// src.raw は null か、raw_size byte 読めること。戻値を使う間、内容が変わらないこと
+/// src.raw は null か、raw_size byte 読めること。src.chunk は null か、chunks 個読めること。戻値を使う間、内容が変わらないこと
 unsafe fn to_view<'a>(src: &HsrData) -> Option<DataView<'a>> {
 	// SAFETY: 呼ぶ側の条件と同じ
 	let raw = unsafe { to_slice(src.raw, src.raw_size) }?;
 	let step_size = usize::try_from(src.step_size).ok()?;
-	DataView::with_axis(raw, step_size, src.abs_steps, src.steps, to_time_axis(&src.axis)?).ok()
+	// SAFETY: 呼ぶ側の条件と同じ
+	let chunks = unsafe { to_slice(src.chunk, src.chunks) }?;
+	let sparse = (!chunks.is_empty()).then_some(Sparse {
+		chunks,
+		stored: src.stored,
+	});
+	DataView::with_sparse(
+		raw,
+		step_size,
+		src.abs_steps,
+		src.steps,
+		to_time_axis(&src.axis)?,
+		sparse,
+	)
+	.ok()
 }
 
 // 配列の大きさとして使えれば、要素の数を返す

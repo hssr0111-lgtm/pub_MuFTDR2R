@@ -11,7 +11,6 @@
 #include <cmath>
 #include <limits>
 
-#include "lib/HsMath/HsFftSg.h"
 #include "lib/HsMeas/HsDataEdit.h"
 #include "lib/HsMeas/HsNifsq8.h"
 #include "test_case_log.h"
@@ -55,6 +54,8 @@ namespace
 			log.Add(group.m_nRateType);
 			log.Add(group.m_nStartOffset);
 			log.Add(group.m_nRows);
+			log.Add(group.m_nStored);
+			AddArray(log, group.m_anChunk.GetData(), group.m_anChunk.GetSize());
 			AddArray(log, group.m_abData.GetData(), group.m_abData.GetSize());
 		}
 		for (int i = 0; data.IsGrouped() && i < data.GetChannels(); ++i)
@@ -223,38 +224,6 @@ std::vector<uint8_t> RunLibCase(const CHsDataMF& data, const LibCase& c, double*
 		log.Add(CHsDataEdit::ChangeFreq(work, c.fFreq, pProgress));
 		Stop();
 		AddData(log, work);
-		break;
-	}
-	case ELibCase::Fft:
-	{
-		CHsFftWork			work;
-		std::vector<float>	afValue	= c.afValue;
-		const int			nSize	= static_cast<int>(afValue.size());
-		double				dSum	= 0.0;
-		for (bool bInverse : { false, true, true })
-		{
-			// 時間は、表ができた後の、同じデータの繰り返しで計る。短い点数では1回が短すぎるため
-			if (pSeconds)
-			{
-				const std::vector<float>	afKeep	= afValue;
-				HsRealFFT(afValue.data(), nSize, bInverse, work);
-				for (int n = 0; n < std::max(1, 1048576 / nSize); ++n)
-				{
-					afValue = afKeep;
-					start = Clock::now();
-					HsRealFFT(afValue.data(), nSize, bInverse, work);
-					dSum += std::chrono::duration<double>(Clock::now() - start).count();
-				}
-				afValue = afKeep;
-			}
-			log.Add(HsRealFFT(afValue.data(), nSize, bInverse, work));
-			for (float f : afValue)
-			{
-				// 桁あふれの後の非数は、符号がコンパイラーの選ぶ加算の順で決まるので、1つの値にそろえる
-				log.Add(std::isnan(f) ? std::numeric_limits<float>::quiet_NaN() : f);
-			}
-		}
-		dSec = dSum;
 		break;
 	}
 	case ELibCase::Encode:

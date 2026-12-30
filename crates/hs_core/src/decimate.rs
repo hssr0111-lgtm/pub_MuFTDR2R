@@ -28,17 +28,19 @@ pub enum LimitCond {
 	GreaterEqual,
 	Greater,
 	Less,
+	LessEqual,
 	Never, // 知らない番号。どの位置も制限しない
 }
 
 impl LimitCond {
-	// CHsDispLimit::m_nCond の番号から得る。4 は 3 と同じ(旧版のまま)
+	// CHsDispLimit::m_nCond の番号から得る。番号の並びは「閾値 と 値」の比較なので、向きが逆になる
 	pub fn from_code(code: i32) -> Self {
 		match code {
 			0 => Self::Equal,
 			1 => Self::GreaterEqual,
 			2 => Self::Greater,
-			3 | 4 => Self::Less,
+			3 => Self::Less,
+			4 => Self::LessEqual,
 			_ => Self::Never,
 		}
 	}
@@ -65,6 +67,7 @@ impl Limit<'_> {
 				LimitCond::GreaterEqual => value >= self.threshold,
 				LimitCond::Greater => value > self.threshold,
 				LimitCond::Less => value < self.threshold,
+				LimitCond::LessEqual => value <= self.threshold,
 				LimitCond::Never => false,
 			})
 	}
@@ -160,20 +163,19 @@ fn column_ranges(start: i64, end: i64, columns: i32) -> impl Iterator<Item = (i6
 //	目的:	表示制限のない場合の集計。端に丸められる区間はまとめて数え、残りを1点ずつ調べる
 //---------------------------------------------------------------------------------------------------------------------
 struct Scan<'a, S> {
-	raw: &'a [u8],    // 記録値
-	stride: usize,    // 1ステップの大きさ [byte]
-	offset: usize,    // 1ステップ内の、このチャンネルの位置 [byte]
-	start: i64,       // 表示範囲の最初の位置
-	end: i64,         // 表示範囲の最後の次の位置
-	columns: i32,     // 列の数
-	delay: i64,       // 遅れの補正のステップ数
-	head_end: i64,    // これより前の表示位置は、全データの最後のステップ
-	tail_start: i64,  // これ以降の表示位置は、表示範囲の最後のステップ
-	head_step: usize, // head_end より前で読むステップ
-	tail_step: usize, // tail_start 以降で読むステップ
-	min_limit: f64,   // 有効範囲の下限(この値は含まない)
-	max_limit: f64,   // 有効範囲の上限(この値は含まない)
-	sink: S,          // 列の結果の渡し先
+	data: DataView<'a>, // 表
+	channel: Channel,   // 対象のチャンネル
+	start: i64,         // 表示範囲の最初の位置
+	end: i64,           // 表示範囲の最後の次の位置
+	columns: i32,       // 列の数
+	delay: i64,         // 遅れの補正のステップ数
+	head_end: i64,      // これより前の表示位置は、全データの最後のステップ
+	tail_start: i64,    // これ以降の表示位置は、表示範囲の最後のステップ
+	head_step: usize,   // head_end より前で読むステップ
+	tail_step: usize,   // tail_start 以降で読むステップ
+	min_limit: f64,     // 有効範囲の下限(この値は含まない)
+	max_limit: f64,     // 有効範囲の上限(この値は含まない)
+	sink: S,            // 列の結果の渡し先
 }
 
 impl<S: FnMut(PlotColumn)> ReaderVisitor for Scan<'_, S> {
@@ -189,9 +191,16 @@ impl<S: FnMut(PlotColumn)> ReaderVisitor for Scan<'_, S> {
 	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 	fn visit<F: Fn(&[u8]) -> f64>(mut self, size: usize, read: F) {
 		let (lo, hi) = (self.min_limit, self.max_limit);
+		let data = self.data;
+		let stride = data.step_size();
+		// 疎な表の欠測の行の値が数えないものなら、欠測の塊は飛ばす
+		let skip = data
+			.blank_value(&self.channel)
+			.is_some_and(|value| !(value > lo && value < hi));
+		let offset = self.channel.offset;
 		// 端のステップの値を、丸められる個数だけ加える
 		let add_edge = |acc: &mut Accum, step: usize, repeat: i64| {
-			let value = read(&self.raw[step * self.stride + self.offset..]);
+			let value = read(&data.span((step, 1), offset, size)[..size]);
 			if value > lo && value < hi {
 				acc.add(value, repeat);
 			}
@@ -207,14 +216,21 @@ impl<S: FnMut(PlotColumn)> ReaderVisitor for Scan<'_, S> {
 			let mid_top = first.max(self.head_end);
 			let mid = next.min(self.tail_start) - mid_top;
 			if mid > 0 {
-				let top = (mid_top + self.delay) as usize * self.stride + self.offset;
-				let last = top + (mid as usize - 1) * self.stride + size;
-				// 最後の1点は size byte しかないので、chunks で区切る
-				for p in self.raw[top..last].chunks(self.stride) {
-					let value = read(p);
-					if value > lo && value < hi {
-						acc.add(value, 1);
+				// 密な表は1回で、疎な表は並んでいる行ごとに調べる
+				let top = (mid_top + self.delay) as usize;
+				for run in data.runs(top, top + mid as usize) {
+					if skip && data.is_blank(run.0) {
+						continue;
 					}
+					// 最後の1点は size byte しかないので、chunks で区切る。途中の値はローカル変数に写す
+					let mut part = acc;
+					for p in data.span(run, offset, size).chunks(stride) {
+						let value = read(p);
+						if value > lo && value < hi {
+							part.add(value, 1);
+						}
+					}
+					acc = part;
 				}
 			}
 			// 末尾側の端に丸められる区間-----------------------------------------------------------
@@ -256,6 +272,8 @@ fn decimate_rows(
 	} else {
 		(f64::NEG_INFINITY, f64::INFINITY)
 	};
+	// 疎な表の欠測の行の値が数えないものなら、欠測の塊は飛ばす
+	let skip = data.blank_value(ch).is_some_and(|value| !(value > lo && value < hi));
 	let mut row = axis.row_from(start + delay);
 	for (_, next) in column_ranges(start, end, columns) {
 		let mut row_end = axis.row_from(next + delay);
@@ -264,16 +282,22 @@ fn decimate_rows(
 			row_end = row + 1;
 		}
 		let mut acc = Accum::EMPTY;
-		let mut now = row;
-		data.for_each_row(ch, (row, row_end), |value| {
-			if value > lo && value < hi {
-				let pos = |limit: &Limit| limit.is_limited((axis.row_start(now) - delay).max(0), option.correct);
-				if !option.limit.is_some_and(pos) {
-					acc.add(value, 1);
-				}
+		// 密な表は1回で、疎な表は並んでいる行ごとに読む。row_end が row より手前なら何もしない
+		for (first, count) in data.runs(row as usize, row_end as usize) {
+			if skip && data.is_blank(first) {
+				continue;
 			}
-			now += 1;
-		});
+			let mut now = first as i64;
+			data.for_each_row(ch, (now, now + count as i64), |value| {
+				if value > lo && value < hi {
+					let pos = |limit: &Limit| limit.is_limited((axis.row_start(now) - delay).max(0), option.correct);
+					if !option.limit.is_some_and(pos) {
+						acc.add(value, 1);
+					}
+				}
+				now += 1;
+			});
+		}
 		row = row.max(row_end);
 		sink(acc.finish());
 	}
@@ -339,9 +363,8 @@ pub fn decimate_with(
 		no_limit
 	};
 	ch.with_reader(Scan {
-		raw: data.raw(),
-		stride: data.step_size(),
-		offset: ch.offset,
+		data: *data,
+		channel: *ch,
 		start,
 		end,
 		columns,

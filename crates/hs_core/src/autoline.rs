@@ -211,18 +211,14 @@ pub fn cross(
 				}
 			}
 		} else {
-			// 手前側に戻った点があれば、数え直して向きを反転する
+			// 手前側に戻った点があれば、数え直す。探す向きは変えない
 			enable = true;
-			if search {
-				s.pos = i;
-				up = !up;
-				s.count = 0;
-			}
+			search = false;
+			s.count = 0;
 		}
 		// 継続条件を満たしたら線を加える
 		if s.count >= keep {
-			let wanted = if up { Condition::Below } else { Condition::Above };
-			if cond != wanted && lines.add(s.pos, &mut s.last) {
+			if lines.add(s.pos, &mut s.last) {
 				enable = false;
 			}
 			s.count = 0;

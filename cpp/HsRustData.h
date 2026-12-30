@@ -17,14 +17,30 @@ inline HsrTimeAxis HsRustTimeAxis(const CHsDataGroup& group)
 	return { group.GetRatioNum(), group.GetRatioDen(), group.GetOffsetSteps(), group.m_nRows };
 }
 
+// out の表を、グループの表にする。疎な表なら、塊の表も渡す
+inline void HsRustGroupTable(HsrData& out, const CHsDataGroup& group)
+{
+	out.pRaw		= group.m_abData.GetData();
+	out.nRawSize	= group.m_abData.GetSize();
+	out.nStepSize	= group.m_dwStepSize;
+	out.pChunk		= group.IsSparse() ? group.m_anChunk.GetData() : nullptr;
+	out.nChunks		= group.IsSparse() ? group.m_anChunk.GetSize() : 0;
+	out.nStored		= group.m_nStored;
+}
+
 // 普通の表の参照。グループがないデータと、AssignGroupView の結果(行を1ステップとみなした表)に使う。
 // data を変えるまで使える。ステップ数は GetSteps() と違って 0 で止めない。範囲外の位置の丸め方が、負の値で決まるため
 inline HsrData HsRustTable(const CHsDataMF& data)
 {
 	// AssignGroupView の結果は表を持たないので、GetRawSize() は 0 になる
 	const int64_t	nSize	= data.GetRawSize() > 0 ? data.GetRawSize() : data.GetAbsSteps() * data.GetStepSize();
-	return { data.GetRawData(), nSize, data.GetStepSize(), data.GetAbsSteps(),
-		data.GetAbsSteps() - data.GetMaxFrontOffset() - data.GetMaxBackOffset(), {} };
+	HsrData			out		= { data.GetRawData(), nSize, data.GetStepSize(), data.GetAbsSteps(),
+		data.GetStepsUnclamped(), {}, nullptr, 0, 0 };
+	if (const CHsDataGroup* pGroup = data.GetViewGroup())
+	{
+		HsRustGroupTable(out, *pGroup);
+	}
+	return out;
 }
 
 // チャンネルのある表の参照。グループがあればそのグループの表で、共通の時間軸の位置で読む。nCh は範囲内であること
@@ -34,9 +50,7 @@ inline HsrData HsRustData(const CHsDataMF& data, int nCh)
 	if (data.IsGrouped())
 	{
 		const CHsDataGroup&	group	= data.GetGroup(data.GetChannelGroup(nCh));
-		out.pRaw		= group.m_abData.GetData();
-		out.nRawSize	= group.m_abData.GetSize();
-		out.nStepSize	= group.m_dwStepSize;
+		HsRustGroupTable(out, group);
 		if (!data.IsCommonAxisChannel(nCh))
 		{
 			out.axis	= HsRustTimeAxis(group);

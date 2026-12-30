@@ -9,10 +9,14 @@
 // [機能]	周波数を線形補間で変換する。開始時刻は変えない
 // [引数]	HsDataEdit.h を参照
 // [戻値]	Ok 以外は data を変えない
-// [備考]	補間のほかは、元のC++版と同じ。グループのあるデータは、共通の時間軸に引き伸ばしてから変換する
+// [備考]	補間のほかは、元のC++版と同じ。疎な表は密にしてから、グループのあるデータは共通の時間軸に引き伸ばしてから変換する
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 EHsEditResult CHsDataEdit::ChangeFreq(CHsDataMF& data, float fFreqHz, IHsProgress* pProgress)
 {
+	if (data.IsSparse())
+	{
+		return RunDense(data, pProgress, [&](CHsDataMF& dense) { return ChangeFreq(dense, fFreqHz, pProgress); });
+	}
 	if (data.IsGrouped())
 	{
 		return RunExpanded(data, pProgress, [&](CHsDataMF& flat) { return ChangeFreq(flat, fFreqHz, pProgress); });

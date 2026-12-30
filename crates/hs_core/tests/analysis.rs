@@ -1,15 +1,15 @@
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 //	装置		:	MuFTDR2R 時系列データ表示・解析（試験）
 //	ファイル名	:	analysis.rs
-//	目的		:	2次元頻度、読み取り線の検索、フィルター、FFT、周波数の変換の試験。素朴な計算と比べる
+//	目的		:	2次元頻度、読み取り線の検索、フィルター、周波数の変換の試験。素朴な計算と比べる
 //	作成		:	2026/12/27	渡辺　裕朗
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 use hs_core::autoline::{self, BandState, Condition, CrossState, Lines};
 use hs_core::axis::TimeAxis;
 use hs_core::data::{Channel, DataError, DataType, DataView};
-use hs_core::filter::{self, Limit, Pass, Target, Values};
+use hs_core::filter::{self, Limit, Target, Values};
 use hs_core::hist::{self, Axis};
-use hs_core::{fft, resample};
+use hs_core::resample;
 
 // 換算なしのチャンネル
 fn channel(data_type: DataType, offset: usize) -> Channel {
@@ -75,7 +75,22 @@ fn hist_counts() {
 		hist::add(&axis(0, 3), &axis(4, 2), pos, 1, &mut parts).unwrap();
 	}
 	assert_eq!(parts, counts);
-	let error = hist::add(&axis(0, 3), &axis(4, 2), 0, 6, &mut [0; 5]);
+	// 上限と等しい値は、最後の区分に数える
+	let edge = bytes(&[3.0, 0.0, 3.0, 1.0, 0.0, 2.0, 3.5, 0.0]);
+	let data = DataView::new(&edge, 8, 4, 4).unwrap();
+	let axis = |offset, bins| Axis {
+		data,
+		rows: None,
+		channel: channel(DataType::R32, offset),
+		from: 0.0,
+		to: f64::from(bins),
+		tick: 1.0,
+		bins,
+	};
+	let mut counts = [0; 6];
+	hist::add(&axis(0, 3), &axis(4, 2), 0, 4, &mut counts).unwrap();
+	assert_eq!(counts, [0, 0, 2, 1, 0, 1]);
+	let error = hist::add(&axis(0, 3), &axis(4, 2), 0, 4, &mut [0; 5]);
 	assert_eq!(error, Err(DataError::BadRange));
 }
 
@@ -210,17 +225,6 @@ fn window_outside_is_invalid() {
 	assert_eq!(out, [f32::MAX, f32::MAX, 1.0, f32::MAX, 3.0, f32::MAX, f32::MAX]);
 }
 
-// 無効な区間の補間。旧版と同じく、直後の1点は 0 のまま
-#[test]
-fn gaps_are_interpolated() {
-	let limit = Limit::new(-10.0, 10.0);
-	let mut out = [0.0; 7];
-	let next = filter::fill_gaps(&[0.0, 1.0, 2.0, 99.0, 99.0, 8.0, 7.0, 6.0], &limit, 0, &mut out).unwrap();
-	assert!(next >= 7);
-	assert_eq!(out, [1.0, 2.0, 2.0, 4.0, 0.0, 7.0, 6.0]);
-	assert!(filter::fill_gaps(&[0.0; 7], &limit, 0, &mut out).is_err());
-}
-
 // 微分と積分。範囲外の点の扱い
 #[test]
 fn calculus() {
@@ -278,98 +282,6 @@ fn write_back_keeps_invalid() {
 	};
 	filter::write_back(&mut part, &target, &limit, (1, 3), &values).unwrap();
 	assert_eq!(floats(&part), [0.0, 7.0, 0.0, 99.0]);
-}
-
-// FFT の表。C++版の FftMakewt と FftMakect と同じ作り方
-fn tables(n: usize) -> (Vec<f32>, Vec<f32>) {
-	let size = n / 4;
-	let (mut w, mut c) = (vec![0.0f32; size], vec![0.0f32; size]);
-	if size > 1 {
-		let half = size / 2;
-		let delta = std::f64::consts::FRAC_PI_4 / half as f64;
-		c[0] = (delta * half as f64).cos() as f32;
-		c[half] = 0.5 * c[0];
-		for j in 1..half {
-			c[j] = (0.5 * (delta * j as f64).cos()) as f32;
-			c[size - j] = (0.5 * (delta * j as f64).sin()) as f32;
-		}
-	}
-	if size > 2 {
-		let mut half = size / 2;
-		let delta = std::f64::consts::FRAC_PI_4 / half as f64;
-		let quarter = std::f64::consts::FRAC_PI_4.cos() as f32;
-		(w[0], w[1]) = (1.0, quarter);
-		if half >= 4 {
-			w[2] = (0.5 / (delta * 2.0).cos()) as f32;
-			w[3] = (0.5 / (delta * 6.0).cos()) as f32;
-		}
-		for j in (4..half).step_by(4) {
-			let x = delta * j as f64;
-			let (s1, c1) = x.sin_cos();
-			let (s3, c3) = (3.0 * x).sin_cos();
-			w[j..j + 4].copy_from_slice(&[c1 as f32, s1 as f32, c3 as f32, s3 as f32]);
-		}
-		let mut from = 0;
-		while half > 2 {
-			let to = from + half;
-			half /= 2;
-			(w[to], w[to + 1]) = (1.0, quarter);
-			if half >= 4 {
-				(w[to + 2], w[to + 3]) = (0.5 / w[from + 4], 0.5 / w[from + 6]);
-			}
-			for j in (4..half).step_by(4) {
-				w.copy_within(from + 2 * j..from + 2 * j + 4, to + j);
-			}
-			from = to;
-		}
-	}
-	(w, c)
-}
-
-// FFT。定義どおりの和と比べ、逆変換で元に戻ることも確かめる
-#[test]
-fn fft_matches_definition() {
-	for n in [2usize, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096] {
-		let mut next = random(2001);
-		let src: Vec<f32> = (0..n).map(|_| next() as f32 / 1000.0 - 1.0).collect();
-		let (w, c) = tables(n);
-		let mut a = src.clone();
-		fft::transform(&mut a, false, &w, &c).unwrap();
-		let error = 1.0e-6 * n as f64;
-		for k in (0..=n / 2).step_by(n / 32 + 1).chain([n / 2]) {
-			let (mut re, mut im) = (0.0, 0.0);
-			for (i, &x) in src.iter().enumerate() {
-				let (sin, cos) = (std::f64::consts::TAU * (i * k % n) as f64 / n as f64).sin_cos();
-				re += f64::from(x) * cos;
-				im += f64::from(x) * sin;
-			}
-			if k == n / 2 {
-				assert!((f64::from(a[1]) - re).abs() < error, "n {n} k {k}");
-			} else {
-				assert!((f64::from(a[2 * k]) - re).abs() < error, "n {n} k {k}");
-				assert!(k == 0 || (f64::from(a[2 * k + 1]) - im).abs() < error, "n {n} k {k}");
-			}
-		}
-		fft::transform(&mut a, true, &w, &c).unwrap();
-		assert!(a.iter().zip(&src).all(|(x, y)| (x - y).abs() < 1.0e-5), "n {n}");
-	}
-	assert!(fft::transform(&mut [0.0; 12], false, &[0.0; 3], &[0.0; 3]).is_err());
-	assert!(fft::transform(&mut [0.0; 16], false, &[0.0; 3], &[0.0; 4]).is_err());
-}
-
-// 通さない区画だけが 0 になる
-#[test]
-fn cut_bins() {
-	let run = |pass| {
-		let mut a = [1.0; 8];
-		filter::cut(&mut a, 8.0, pass);
-		a
-	};
-	assert_eq!(run(Pass::Low(2.0)), [1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
-	assert_eq!(run(Pass::High(2.0)), [0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
-	assert_eq!(run(Pass::Band(3.0, 1.0)), run(Pass::Band(1.0, 3.0)));
-	assert_eq!(run(Pass::Band(1.0, 3.0)), [0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
-	assert_eq!(run(Pass::Low(100.0)), [1.0; 8]);
 }
 
 // 周波数の変換。途中の値は前後の直線、重なる位置は元の行のまま

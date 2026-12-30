@@ -24,7 +24,7 @@ pub struct HsrLimit {
 
 // 並びが HsRust.h と同じであることを、コンパイル時に確かめる
 const _: () = {
-	assert!(size_of::<HsrLimit>() == 128 && offset_of!(HsrLimit, cond) == 120);
+	assert!(size_of::<HsrLimit>() == 152 && offset_of!(HsrLimit, cond) == 144);
 	assert!(size_of::<PlotColumn>() == 32 && offset_of!(PlotColumn, valid) == 24);
 };
 
@@ -110,6 +110,9 @@ mod tests {
 			abs_steps: 4,
 			steps: 4,
 			axis: HsrTimeAxis::default(),
+			chunk: null(),
+			chunks: 0,
+			stored: 0,
 		};
 		let good = HsrChannel {
 			data_type: 4,
@@ -196,6 +199,41 @@ mod tests {
 		assert_eq!((out[0].valid, out[1].valid), (1, 1));
 		for axis in [HsrTimeAxis { rows: 5, ..axis }, HsrTimeAxis { den: 3.0, ..axis }] {
 			assert_eq!(call(&HsrData { axis, ..rows }, &good, 2, p, null()), 0);
+		}
+
+		// 欠測の塊を省いた表。塊の表が合わなければ失敗して、出力を変えない
+		let top = [0i64];
+		let sparse = HsrData {
+			chunk: top.as_ptr(),
+			chunks: 1,
+			..data
+		};
+		let p = out.as_mut_ptr();
+		assert_eq!(call(&sparse, &good, 2, p, null()), 1);
+		assert_eq!((out[0].min, out[1].max), (3.0, 9.0));
+		let before = out;
+		let bad = [1i64];
+		let negative = [-1i64];
+		for broken in [
+			HsrData {
+				chunk: bad.as_ptr(),
+				..sparse
+			},
+			HsrData {
+				chunk: negative.as_ptr(),
+				..sparse
+			},
+			HsrData {
+				chunk: null(),
+				..sparse
+			},
+			HsrData { chunks: -1, ..sparse },
+			HsrData { stored: -1, ..sparse },
+			HsrData { stored: 4, ..sparse },
+		] {
+			let p = out.as_mut_ptr();
+			assert_eq!(call(&broken, &good, 2, p, null()), 0);
+			assert_eq!(out, before);
 		}
 	}
 }

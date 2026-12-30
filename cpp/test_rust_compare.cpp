@@ -38,7 +38,7 @@ namespace
 	int		g_nFail		= 0;	// 失敗の数
 
 	// そのほかの内容の名前。並びは ELibCase と同じ
-	constexpr const char*	LIB_NAMES[]	= { "2次元頻度", "線の検索", "フィルター", "周波数変換", "FFT", "圧縮", "復号" };
+	constexpr const char*	LIB_NAMES[]	= { "2次元頻度", "線の検索", "フィルター", "周波数変換", "圧縮", "復号" };
 
 	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 	// [関数]	CompareCase
@@ -144,34 +144,6 @@ namespace
 			c.eCase		= ELibCase::Freq;
 			c.fFreq		= data.GetSmpRateHz() * (i % 5 == 0 ? static_cast<float>(pick(1, 4)) : static_cast<float>(pick(10, 3000)) / 1000.0f);
 			CompareCase(data, c, i);
-		}
-	}
-
-	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-	// [関数]	CompareFft
-	// [機能]	実数FFTを、すべての大きさの分岐を通る点数で比べる
-	// [引数]	rand	: 乱数
-	// [戻値]	なし
-	// [備考]	2の累乗でない点数の失敗と、戻した値が元に近いことも確かめる
-	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-	void CompareFft(std::mt19937& rand)
-	{
-		CHsDataMF	data;
-		for (int nSize : { 0, 1, 2, 3, 4, 8, 12, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 262144, 1048576 })
-		{
-			for (int nKind = 0; nKind < (nSize > 100000 ? 1 : 4); ++nKind)
-			{
-				LibCase	c;
-				c.eCase = ELibCase::Fft;
-				c.afValue.resize(static_cast<size_t>(nSize));
-				for (float& f : c.afValue)
-				{
-					const int	n	= static_cast<int>(rand() % 2000001) - 1000000;
-					f = nKind == 0 ? static_cast<float>(n) / 977.0f : nKind == 1 ? static_cast<float>(n % 3)
-						: nKind == 2 ? static_cast<float>(n) * 1.0e-41f : static_cast<float>(n) * 1.0e28f;
-				}
-				CompareCase(data, c, nSize);
-			}
 		}
 	}
 
@@ -406,16 +378,6 @@ namespace
 		Measure("復号");
 		std::remove(c.strPath.c_str());
 		std::remove((std::string(HS_WORK_DIR) + "/compare_bench.cpp.tmp").c_str());
-		c.eCase		= ELibCase::Fft;
-		for (int nSize : { 1024, 65536, 1048576 })
-		{
-			c.afValue.resize(static_cast<size_t>(nSize));
-			for (int i = 0; i < nSize; ++i)
-			{
-				c.afValue[static_cast<size_t>(i)] = static_cast<float>(i * 7919 % 10007) / 100.0f;
-			}
-			Measure(("FFT " + std::to_string(nSize) + "点").c_str());
-		}
 	}
 
 	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -601,11 +563,11 @@ namespace
 	// [戻値]	なし
 	// [備考]	制限は、なし(-1)と各条件。9 は知らない番号
 	//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-	void CompareColumns(const CHsDataMF& data, const std::string& strPrefix, std::mt19937& rand)
+	void CompareColumns(const CHsDataMF& data, const std::string& strPrefix, std::mt19937& rand, int nSkip = 1)
 	{
 		const int		n		= static_cast<int>(data.GetSteps());
 		const uint32_t	dwRange	= static_cast<uint32_t>(data.GetAbsSteps()) + 10;
-		for (int nCh = 0; nCh < data.GetChannels(); ++nCh)
+		for (int nCh = 0; nCh < data.GetChannels(); nCh += nCh < 10 ? 1 : nSkip)	// 後ろは接点なので、間引いてよい
 		{
 			for (int nCond : { -1, 0, 1, 2, 3, 4, 9 })
 			{
@@ -765,6 +727,13 @@ namespace
 			// 複数のスレッドに分かれる長さ。1つ目はグループがない
 			{ {}, 140'000 },
 			{ { { 100, HS_TMD_TIME_SEC, 0 }, { 40, HS_TMD_TIME_SEC, 3'300'000 }, { 20, HS_TMD_TIME_SEC, 0 } }, 140'000 },
+		// 同じ時間軸のグループが2つに分かれ、最大の遅れが違う
+		{ { { 100, HS_TMD_TIME_SEC, 0 }, { 20, HS_TMD_TIME_SEC, 0 }, { 20, HS_TMD_TIME_SEC, 0 } }, 1500 },
+		// 欠測の塊を省いた表。グループ1つ、周波数の違うもの、共通の時間軸が2つ、ほかの同じ時間軸が2つ
+		{ { { 100, HS_TMD_TIME_SEC, 0 } }, 50'000, true },
+		{ { { 100, HS_TMD_TIME_SEC, 0 }, { 40, HS_TMD_TIME_SEC, 3'300'000 }, { 20, HS_TMD_TIME_SEC, 0 } }, 50'000, true },
+		{ { { 100, HS_TMD_TIME_SEC, 0 }, { 100, HS_TMD_TIME_SEC, 0 }, { 25, HS_TMD_TIME_SEC, 0 } }, 50'000, true },
+		{ { { 100, HS_TMD_TIME_SEC, 0 }, { 20, HS_TMD_TIME_SEC, 0 }, { 20, HS_TMD_TIME_SEC, 0 } }, 50'001, true },
 		};
 		const std::string	strDir	= std::string(HS_WORK_DIR) + "/compare_sample_" + std::to_string(nPart);
 		int					nCombi	= 0;
@@ -775,6 +744,27 @@ namespace
 				const bool	bDelay	= (nKind & 1) != 0;
 				const int	nShift	= nKind / 2;
 				const bool	bLong	= spec.nSteps > 100'000;
+				if (spec.bSparse)
+				{
+					// 欠測の塊の表は、1.2万行を超える長さで、ケースを少なくする
+					if (nCombi++ % nParts != nPart)
+					{
+						continue;
+					}
+					CHsDataMF	data;
+					if (!MakeSample(data, spec, bDelay, nShift, strDir))
+					{
+						++g_nFail;
+						std::printf("NG 欠測の塊のあるデータを作れない %d\n", nCombi);
+						continue;
+					}
+					std::mt19937	rand(20261230u + static_cast<uint32_t>(nCombi));
+					CompareStat(data, 30, 40'000, rand);
+					CompareInteg(data, 30, 40'000, rand);
+					CompareLib(data, 42, rand);
+					CompareColumns(data, "C", rand, 13);
+					continue;
+				}
 				// 長いデータは、遅れとずらしの組合せを半分にする
 				if (nCombi++ % nParts != nPart || (bLong && bDelay != (nShift != 0)))
 				{
@@ -962,13 +952,9 @@ int main(int argc, char* argv[])
 	{
 		CompareRandom(nPart, nParts);
 		CompareGroups(nPart, nParts);
-		// 圧縮と FFT はデータによらない。FFT は最初の組だけで比べる
+		// 圧縮はデータによらない
 		std::mt19937	rand(20261228u + static_cast<uint32_t>(nPart));
 		CompareCodec(120 / nParts, std::string(HS_WORK_DIR) + "/compare_" + std::to_string(nPart), rand);
-		if (nPart == 0)
-		{
-			CompareFft(rand);
-		}
 	}
 	// 引数の文字コードは、Windows では Shift_JIS、Linux では UTF-8
 	const auto	Argument	= [&](int i) -> std::string

@@ -28,7 +28,7 @@ pub struct HsrIntegItem {
 }
 
 // 並びが HsRust.h と同じであることを、コンパイル時に確かめる
-const _: () = assert!(size_of::<HsrIntegItem>() == 168 && offset_of!(HsrIntegItem, use_channel) == 152);
+const _: () = assert!(size_of::<HsrIntegItem>() == 192 && offset_of!(HsrIntegItem, use_channel) == 176);
 
 /// hs_core の項目にする。使うチャンネルが正しくなければ None
 /// # Safety
@@ -134,6 +134,9 @@ mod tests {
 			abs_steps: 4,
 			steps: 4,
 			axis: HsrTimeAxis::default(),
+			chunk: null(),
+			chunks: 0,
+			stored: 0,
 		};
 		let mut item = HsrIntegItem {
 			data,

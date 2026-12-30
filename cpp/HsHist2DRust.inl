@@ -58,15 +58,16 @@ EHsAnalResult HsCalcHist2D(const CHsDataMF& data, const HsHist2DAxis& x, const H
 		nStart	= data.RowFrom(nHigh, nStart);
 		nEnd	= data.RowFrom(nHigh, nEnd);
 	}
-	// 軸のチャンネルの読み方。同じグループなら行、違うグループなら行の始まる位置で読む
+	// 軸のチャンネルの読み方。同じ時間軸のグループなら行、違う時間軸なら行の始まる位置で読む
 	const auto	Axis	= [&](const HsHist2DAxis& axis)
 	{
 		const int	nCh		= axis.nChannel;
 		HsrAxis		out		= {};
-		if (pView && data.GetChannelGroup(nCh) == data.GetChannelGroup(nHigh))
+		if (pView && data.GetGroup(data.GetChannelGroup(nCh)).IsSameAxis(data.GetGroup(data.GetChannelGroup(nHigh))))
 		{
-			out.data	= HsRustTable(*pView);
-			out.channel	= HsRustChannel(*pView, views.Column(nCh));
+			const CHsDataMF&	view	= *views.Find(nCh);
+			out.data	= HsRustTable(view);
+			out.channel	= HsRustChannel(view, views.Column(nCh));
 		}
 		else
 		{

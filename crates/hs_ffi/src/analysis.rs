@@ -1,15 +1,15 @@
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 //	装置		:	MuFTDR2R 時系列データ表示・解析（C++との境界）
 //	ファイル名	:	analysis.rs
-//	目的		:	2次元頻度、読み取り線の検索、フィルター、FFT、周波数の変換の C ABI。引数の説明は include/HsRust.h
+//	目的		:	2次元頻度、読み取り線の検索、フィルター、周波数の変換の C ABI。引数の説明は include/HsRust.h
 //	作成		:	2026/12/27	渡辺　裕朗
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 use std::mem::{offset_of, size_of};
 
 use hs_core::autoline::{self, BandState, Condition, CrossState, Lines};
-use hs_core::filter::{self, Limit, Pass, Target, Values};
+use hs_core::filter::{self, Limit, Target, Values};
 use hs_core::hist::{self, Axis};
-use hs_core::{fft, resample};
+use hs_core::resample;
 
 use crate::{HsrChannel, HsrData, HsrTimeAxis, guard, to_channel, to_slice, to_slice_mut, to_time_axis, to_view};
 
@@ -48,8 +48,8 @@ pub struct HsrFilterTarget {
 
 // 並びが HsRust.h と同じであることを、コンパイル時に確かめる
 const _: () = {
-	assert!(size_of::<HsrFilterTarget>() == 280 && offset_of!(HsrFilterTarget, value_first) == 256);
-	assert!(size_of::<HsrAxis>() == 176 && offset_of!(HsrAxis, bins) == 168);
+	assert!(size_of::<HsrFilterTarget>() == 328 && offset_of!(HsrFilterTarget, value_first) == 304);
+	assert!(size_of::<HsrAxis>() == 200 && offset_of!(HsrAxis, bins) == 192);
 	assert!(size_of::<CrossState>() == 32 && offset_of!(CrossState, count) == 16);
 	assert!(size_of::<BandState>() == 24 && offset_of!(BandState, inside) == 16);
 };
@@ -293,70 +293,6 @@ pub unsafe extern "C" fn hsr_filter_lowest(
 }
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-// [関数]	hsr_filter_fill_gaps
-// [機能]	無効な区間を補間した FFT 用のデータを作る
-// [引数]	HsRust.h を参照
-// [戻値]	次の点の番号。引数が不正なら -1
-// [備考]	なし
-//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-/// # Safety
-/// src は len + 1 個読めること。out は len 個の初期化済みの領域で、ほかと重ならないこと
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hsr_filter_fill_gaps(
-	src: *const f32,
-	min: f32,
-	max: f32,
-	top: i64,
-	out: *mut f32,
-	len: i64,
-) -> i64 {
-	guard(|| {
-		// SAFETY: 呼ぶ側の条件と同じ
-		let (src, out) = unsafe { (to_slice(src, len.checked_add(1)?)?, to_slice_mut(out, len)?) };
-		let next = filter::fill_gaps(src, &Limit::new(min, max), usize::try_from(top).ok()?, out).ok()?;
-		i64::try_from(next).ok()
-	})
-	.unwrap_or(-1)
-}
-
-//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-// [関数]	hsr_filter_cut
-// [機能]	実数FFTの結果の、通さない周波数の区画を 0 にする
-// [引数]	HsRust.h を参照
-// [戻値]	1:成功、0:引数が不正
-// [備考]	なし
-//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-/// # Safety
-/// spectrum は len 個の初期化済みの領域で、ほかから参照されていないこと
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hsr_filter_cut(
-	spectrum: *mut f32,
-	len: i64,
-	rate: f32,
-	kind: i32,
-	freq1: f64,
-	freq2: f64,
-) -> i32 {
-	guard(|| {
-		// SAFETY: 呼ぶ側の条件と同じ
-		let spectrum = unsafe { to_slice_mut(spectrum, len)? };
-		let pass = match kind {
-			0 => Pass::Low(freq1),
-			1 => Pass::High(freq1),
-			2 => Pass::Band(freq1, freq2),
-			_ => return None,
-		};
-		if spectrum.len() < 2 || !spectrum.len().is_multiple_of(2) {
-			return None;
-		}
-		filter::cut(spectrum, rate, pass);
-		Some(())
-	})
-	.is_some()
-	.into()
-}
-
-//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 // [関数]	hsr_filter_calculus
 // [機能]	微分か積分を求める
 // [引数]	HsRust.h を参照
@@ -417,6 +353,10 @@ pub unsafe extern "C" fn hsr_filter_write(
 		// SAFETY: 呼ぶ側の条件と同じ
 		let t = unsafe { target.as_ref()? };
 		let (data, dest) = (&t.data, &t.dest);
+		// 書く表は、密であること
+		if data.chunks != 0 {
+			return None;
+		}
 		// SAFETY: 呼ぶ側の条件と同じ
 		let (raw, value) = unsafe {
 			(
@@ -446,28 +386,6 @@ pub unsafe extern "C" fn hsr_filter_write(
 		};
 		let limit = Limit::new(dest.min_limit, dest.max_limit);
 		filter::write_back(raw, &target, &limit, (from, to), &values).ok()
-	})
-	.is_some()
-	.into()
-}
-
-//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-// [関数]	hsr_fft_real
-// [機能]	単精度の実数FFTを行う
-// [引数]	HsRust.h を参照
-// [戻値]	1:成功、0:引数が不正(データは変えない)
-// [備考]	なし
-//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-/// # Safety
-/// data は len 個の初期化済みの領域で、ほかと重ならないこと。table は len / 4 の2倍の個数を読めること
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hsr_fft_real(data: *mut f32, len: i64, inverse: i32, table: *const f32) -> i32 {
-	guard(|| {
-		let quarter = len / 4;
-		// SAFETY: 呼ぶ側の条件と同じ
-		let (data, table) = unsafe { (to_slice_mut(data, len)?, to_slice(table, quarter * 2)?) };
-		let (w, c) = table.split_at(usize::try_from(quarter).ok()?);
-		fft::transform(data, inverse != 0, w, c).ok()
 	})
 	.is_some()
 	.into()
@@ -514,7 +432,7 @@ mod tests {
 	// null と長さの不正は、何もせずに失敗を返す
 	#[test]
 	fn arguments() {
-		let mut data = [1.0f32; 8];
+		let data = [1.0f32; 8];
 		// SAFETY: null か、この試験の中の有効な領域だけを、正しい長さで渡す
 		unsafe {
 			assert_eq!(hsr_hist2d_add(null(), null(), 0, 1, null_mut(), 0), 0);
@@ -522,9 +440,6 @@ mod tests {
 			assert_eq!(hsr_filter_smooth(null(), 3, 1, null_mut(), null_mut(), 1), 0);
 			assert_eq!(hsr_filter_smooth(data.as_ptr(), 0, 0, null_mut(), null_mut(), 0), 0);
 			assert_eq!(hsr_filter_smooth(null(), i64::MAX, 0, null_mut(), null_mut(), 9), 0);
-			assert_eq!(hsr_filter_fill_gaps(null(), 0.0, 0.0, 0, null_mut(), -1), -1);
-			assert_eq!(hsr_filter_cut(data.as_mut_ptr(), 8, 1.0, 9, 0.0, 0.0), 0);
-			assert_eq!(hsr_filter_cut(data.as_mut_ptr(), 7, 1.0, 0, 0.0, 0.0), 0);
 			assert_eq!(
 				hsr_filter_calculus(null(), 0.0, 0.0, 1.0, null_mut(), null_mut(), i64::MAX),
 				0
@@ -532,8 +447,6 @@ mod tests {
 			assert_eq!(hsr_filter_lowest(null(), 9, 3, 4, null_mut(), 2), 0);
 			assert_eq!(hsr_filter_lowest(data.as_ptr(), 8, 3, 0, null_mut(), 0), 0);
 			assert_eq!(hsr_filter_write(null(), null_mut(), 0, 0, 0, null(), 0), 0);
-			assert_eq!(hsr_fft_real(data.as_mut_ptr(), 8, 0, null()), 0);
-			assert_eq!(hsr_fft_real(data.as_mut_ptr(), -8, 0, null()), 0);
 			assert_eq!(hsr_resample(null(), null(), 0, 1.0, 0, 0, null_mut()), 0);
 		}
 		assert_eq!(data, [1.0; 8]);

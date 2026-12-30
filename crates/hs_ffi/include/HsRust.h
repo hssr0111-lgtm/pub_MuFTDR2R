@@ -34,6 +34,10 @@ struct HsrData
 	int64_t			nAbsSteps;		// 全ステップ数
 	int64_t			nSteps;			// 遅れの補正で使えるステップ数。遅れの幅がデータより長いと負
 	HsrTimeAxis		axis;			// 記録値がグループの表のとき、その行の時間軸
+	// 欠測の塊を省いた表。行を 4096 行ごとの塊に分け、持っている塊を順に詰めた後ろに、欠測の行の塊を1つ置く
+	const int64_t*	pChunk;			// 塊ごとの、pRaw の中の最初の行。欠測の塊は nStored。密なら nullptr
+	int64_t			nChunks;		// 塊の数。0 なら密
+	int64_t			nStored;		// 持っている行の数
 };
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -160,15 +164,16 @@ struct HsrBitReader
 
 // Rust 側と同じ並びであることを確かめる
 static_assert(sizeof(HsrTimeAxis) == 32 && offsetof(HsrTimeAxis, nRows) == 24);
-static_assert(sizeof(HsrData) == 72 && offsetof(HsrData, axis) == 40);
+static_assert(sizeof(HsrData) == 96 && offsetof(HsrData, axis) == 40);
+static_assert(offsetof(HsrData, pChunk) == 72 && offsetof(HsrData, nStored) == 88);
 static_assert(sizeof(HsrChannel) == 40 && offsetof(HsrChannel, dScaleA) == 24);
-static_assert(sizeof(HsrLimit) == 128 && offsetof(HsrLimit, nCond) == 120);
-static_assert(sizeof(HsrStatPart) == 88 && offsetof(HsrStatPart, nPos) == 72);
-static_assert(sizeof(HsrIntegItem) == 168 && offsetof(HsrIntegItem, nUseChannel) == 152);
-static_assert(sizeof(HsrAxis) == 176 && offsetof(HsrAxis, nBins) == 168);
+static_assert(sizeof(HsrLimit) == 152 && offsetof(HsrLimit, nCond) == 144);
+static_assert(sizeof(HsrStatPart) == 112 && offsetof(HsrStatPart, nPos) == 96);
+static_assert(sizeof(HsrIntegItem) == 192 && offsetof(HsrIntegItem, nUseChannel) == 176);
+static_assert(sizeof(HsrAxis) == 200 && offsetof(HsrAxis, nBins) == 192);
 static_assert(sizeof(HsrCrossState) == 32 && offsetof(HsrCrossState, dwCount) == 16);
 static_assert(sizeof(HsrBandState) == 24 && offsetof(HsrBandState, nInside) == 16);
-static_assert(sizeof(HsrFilterTarget) == 280 && offsetof(HsrFilterTarget, nValueFirst) == 256);
+static_assert(sizeof(HsrFilterTarget) == 328 && offsetof(HsrFilterTarget, nValueFirst) == 304);
 static_assert(sizeof(HsrBitReader) == 40 && offsetof(HsrBitReader, nSwap) == 32);
 
 extern "C"
@@ -237,11 +242,6 @@ extern "C"
 	//	中央値を nBlock 点ごとに分けて計算するときの、まとまりごとの pLowest の最初の値。nSrc は pSrc の要素の数
 	int32_t hsr_filter_lowest(const float* pSrc, int64_t nSrc, int64_t nWindow, int64_t nBlock, float* pLowest,
 		int64_t nBlocks);
-	//	無効な区間を補間した FFT 用のデータを、nTop 番目から作る。pSrc は開始位置の1点前からの nLen + 1 個。
-	//	戻値は次の点の番号で、4096 の倍数か nLen 以上。引数が不正なら -1
-	int64_t hsr_filter_fill_gaps(const float* pSrc, float fMin, float fMax, int64_t nTop, float* pOut, int64_t nLen);
-	//	FFT の結果の、通さない周波数を 0 にする。nKind は 0:ローパス、1:ハイパス、2:バンドパス
-	int32_t hsr_filter_cut(float* pSpectrum, int64_t nLen, float fRate, int32_t nKind, double dFreq1, double dFreq2);
 	//	pSum が nullptr なら微分で、pSrc は nLen + 1 個、dFactor は乗数。そうでなければ積分で、dFactor は除数
 	int32_t hsr_filter_calculus(const float* pSrc, float fMin, float fMax, double dFactor, double* pSum, float* pOut,
 		int64_t nLen);
@@ -250,9 +250,6 @@ extern "C"
 	//	範囲を分けて同時に呼べる。あれば全部の行が要る。pValue は nValues 個の結果の全体
 	int32_t hsr_filter_write(const HsrFilterTarget* pTarget, uint8_t* pRaw, int64_t nRawRows, int64_t nFrom, int64_t nTo,
 		const float* pValue, int64_t nValues);
-
-	//	実数FFT。pTable は、回転因子の表と前後処理の表(nLen / 4 個ずつ)を続けたもの
-	int32_t hsr_fft_real(float* pData, int64_t nLen, int32_t nInverse, const float* pTable);
 
 	//	周波数の変換。fRatio は 元の周波数 / 変換後の周波数。変換後の nTop 番目から nSteps 点の記録値を pOut に入れる
 	int32_t hsr_resample(const HsrData* pData, const HsrChannel* pChannel, int64_t nChannels, float fRatio, int64_t nTop,

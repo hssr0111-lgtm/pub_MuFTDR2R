@@ -7,7 +7,7 @@
 use std::cmp::Ordering;
 
 use crate::axis::TimeAxis;
-use crate::data::{Channel, DataError, DataView, ftol, step_index};
+use crate::data::{Channel, DataError, DataView, step_index};
 
 // 移動平均で、同時に計算する点の数
 const LANES: usize = 8;
@@ -17,8 +17,6 @@ const BLOCK: usize = 256;
 const SHORT: usize = 64;
 // 移動平均と中央値の作業配列での、無効な値
 const INVALID: f32 = f32::MAX;
-// SetDataFFT で、C++ に戻って進捗を通知する間隔
-const NOTIFY: usize = 4096;
 
 //---------------------------------------------------------------------------------------------------------------------
 //	目的:	有効範囲の判定。非数は範囲外
@@ -238,112 +236,6 @@ fn check_window(src: &[f32], window: usize, out: &[f32]) -> Result<(), DataError
 		return Err(DataError::BadRange);
 	}
 	Ok(())
-}
-
-//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-// [関数]	fill_gaps
-// [機能]	FFT 用のデータを作る。無効な区間は前後の値で直線補間する
-// [引数]	src		: 開始位置の1点前からの値(out.len() + 1 点)
-//			limit	: 有効範囲
-//			top		: 始める点の番号
-//			out		: 作ったデータ。最初は 0
-// [戻値]	次の点の番号。NOTIFY の倍数か out.len() 以上で止まる。点数が合わなければエラー
-// [備考]	旧版と同じく、無効な区間の直後の1点は 0 のまま
-//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-pub fn fill_gaps(src: &[f32], limit: &Limit, top: usize, out: &mut [f32]) -> Result<usize, DataError> {
-	let steps = out.len();
-	if src.len() != steps + 1 {
-		return Err(DataError::BadRange);
-	}
-	let mut i = top;
-	while i < steps {
-		let value = src[i + 1];
-		if !limit.is_out(value.into()) {
-			out[i] = value;
-			i += 1;
-		} else {
-			// 無効な区間の終わりを探す。next は直後の値で、終わりがなければ最後の値
-			let before = src[i];
-			let mut next = before;
-			let mut count = 1;
-			for &x in &src[i + 2..] {
-				next = x;
-				if limit.is_in(x.into()) {
-					break;
-				}
-				count += 1;
-			}
-			let gap = &mut out[i..i + count];
-			if limit.is_in(before.into()) {
-				let slope = if limit.is_in(next.into()) {
-					((f64::from(next) - f64::from(before)) / (count + 1) as f64) as f32
-				} else {
-					0.0
-				};
-				for (j, o) in gap.iter_mut().enumerate() {
-					*o = (f64::from(before) + f64::from(slope) * j as f64) as f32;
-				}
-			} else {
-				gap.fill(next);
-			}
-			i += count + 1;
-		}
-		if i.is_multiple_of(NOTIFY) {
-			break;
-		}
-	}
-	Ok(i)
-}
-
-//---------------------------------------------------------------------------------------------------------------------
-//	目的:	通す周波数
-//---------------------------------------------------------------------------------------------------------------------
-#[derive(Clone, Copy, Debug)]
-pub enum Pass {
-	Low(f64),       // 遮断周波数より下 [Hz]
-	High(f64),      // 遮断周波数以上 [Hz]
-	Band(f64, f64), // 2つの周波数の間 [Hz]。どちらが大きくてもよい
-}
-
-//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-// [関数]	cut
-// [機能]	実数FFTの結果の、通さない周波数の区画を 0 にする
-// [引数]	spectrum	: 実部と虚部の交互。[1] は最高周波数の実部。点数は 2 以上の偶数
-//			rate		: サンプリング周波数 [Hz]
-//			pass		: 通す周波数
-// [戻値]	なし
-// [備考]	なし
-//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-pub fn cut(spectrum: &mut [f32], rate: f32, pass: Pass) {
-	let half = spectrum.len() / 2;
-	let bins = half + 1;
-	let delta = f64::from(rate) / spectrum.len() as f64;
-	// 周波数の区画の番号。最高周波数より上は bins。C++版と同じく、非数は bins、負は大きな番号になる
-	let index = |freq: f64| {
-		let d = freq / delta;
-		if d < bins as f64 { ftol(d) as u32 as usize } else { bins }
-	};
-	let mut zero = |from: usize, to: usize| {
-		for i in from..to.min(half) {
-			spectrum[2 * i] = 0.0;
-			if i != 0 {
-				spectrum[2 * i + 1] = 0.0;
-			}
-		}
-		if from <= half && half < to {
-			spectrum[1] = 0.0;
-		}
-	};
-	match pass {
-		Pass::Low(f) => zero(index(f), bins),
-		Pass::High(f) => zero(0, index(f)),
-		Pass::Band(a, b) => {
-			// C++版の std::min、std::max と同じ選び方
-			let (low, high) = if b < a { (b, a) } else { (a, b) };
-			zero(0, index(low));
-			zero(index(high), bins);
-		}
-	}
 }
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++

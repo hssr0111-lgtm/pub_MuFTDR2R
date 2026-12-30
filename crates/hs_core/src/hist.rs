@@ -25,16 +25,17 @@ pub struct Axis<'a> {
 }
 
 impl Axis<'_> {
-	// 値の区分の番号。上限と等しい値は、区分の数と同じ番号になり得る
+	// 値の区分の番号。上限と等しい値は、割り算では区分の数と同じ番号になるので、最後の区分にする
 	#[inline(always)]
-	fn index(&self, x: f64) -> i32 {
-		if x > self.to {
-			self.bins - 1
+	fn index(&self, x: f64) -> usize {
+		let i = if x > self.to {
+			self.bins
 		} else if x >= self.from {
 			ftol_int((x - self.from) / self.tick)
 		} else {
 			0
-		}
+		};
+		(if (0..self.bins).contains(&i) { i } else { self.bins - 1 }) as usize
 	}
 
 	// 続いた番号の値を読む(遅れ補正あり)
@@ -60,7 +61,7 @@ impl Axis<'_> {
 //			steps	: ステップ数
 //			counts	: 度数。行ごとに列の順
 // [戻値]	引数が不正ならエラー(度数は変えない)
-// [備考]	旧版と同じく、列の番号が範囲外でも、配列内なら隣の行に数える。配列の外になる点は数えない
+// [備考]	どちらかの値が有効範囲の外の点は数えない
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 pub fn add(x: &Axis, y: &Axis, pos: i64, steps: i64, counts: &mut [u32]) -> Result<(), DataError> {
 	let cells = i64::from(x.bins).checked_mul(y.bins.into());
@@ -82,10 +83,8 @@ pub fn add(x: &Axis, y: &Axis, pos: i64, steps: i64, counts: &mut [u32]) -> Resu
 		y.read(top, &mut ys[..n]);
 		for (&vx, &vy) in xs[..n].iter().zip(&ys[..n]) {
 			if x.channel.is_valid(vx) && y.channel.is_valid(vy) {
-				let k = i64::from(y.index(vy)) * i64::from(x.bins) + i64::from(x.index(vx));
-				if let Some(count) = usize::try_from(k).ok().and_then(|k| counts.get_mut(k)) {
-					*count = count.wrapping_add(1);
-				}
+				let count = &mut counts[y.index(vy) * x.bins as usize + x.index(vx)];
+				*count = count.wrapping_add(1);
 			}
 		}
 		top += n as i64;

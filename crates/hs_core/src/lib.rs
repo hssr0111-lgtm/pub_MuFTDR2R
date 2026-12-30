@@ -11,7 +11,6 @@ pub mod axis;
 pub mod codec;
 pub mod data;
 pub mod decimate;
-pub mod fft;
 pub mod filter;
 pub mod hist;
 pub mod integ;

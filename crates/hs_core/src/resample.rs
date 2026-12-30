@@ -40,7 +40,7 @@ pub fn resample(data: &DataView, channels: &[Channel], ratio: f32, top: i64, out
 			let (low, high) = (pos.floor(), pos.ceil());
 			let step = (low as usize).min(last);
 			if low == high {
-				line.copy_from_slice(&data.raw()[step * size..][..size]);
+				line.copy_from_slice(data.span((step, 1), 0, size));
 				continue;
 			}
 			rows[count] = row;

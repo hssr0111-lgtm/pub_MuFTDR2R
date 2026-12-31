@@ -16,7 +16,7 @@ const BLOCK_STEPS: i64 = 64;
 #[derive(Clone, Copy, Debug)]
 pub struct Item<'a> {
 	pub source: Option<Source<'a>>, // 積算するチャンネル。None なら何も足さない
-	pub low: Option<f64>,           // 下限。これより小さい値と非数は、下限値にして足す
+	pub low: Option<f64>,           // 下限。これより小さい値は、下限値にして足す
 	pub high: Option<f64>,          // 上限。これより大きい値は、上限値にして足す
 }
 
@@ -31,11 +31,11 @@ pub struct Source<'a> {
 }
 
 impl Item<'_> {
-	// 値を上下限に収める。VC6 の比較では、非数は下限より小さい
+	// 有効な値を上下限に収める。下限が非数なら、VC6 の比較と同じく下限値(非数)にする
 	#[inline(always)]
 	fn limit(&self, x: f64) -> f64 {
 		match (self.low, self.high) {
-			(Some(low), _) if x < low || x.is_nan() || low.is_nan() => low,
+			(Some(low), _) if x < low || low.is_nan() => low,
 			(_, Some(high)) if x > high => high,
 			_ => x,
 		}
@@ -108,7 +108,7 @@ impl<'a> Steps<'a> {
 //			sums		: 積算値。区分、項目の順に並び、区分 0 は総計
 // [戻値]	引数が不正ならエラー(値は変えない)
 // [備考]	行の時間軸のある項目は、1行を1点として足す。全部を足した後に scale_rows で時間の比を掛ける。
-//			有効範囲の外の値も足す。項目ごとに位置の順に足すので、何回に分けて呼んでも結果は1ビットも変わらない
+//			欠測(有効範囲の外と非数)は足さない。項目ごとに位置の順に足すので、何回に分けて呼んでも結果は1ビットも変わらない
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 #[allow(clippy::too_many_arguments)]
 pub fn add(
@@ -155,7 +155,7 @@ pub fn add(
 				// 途中の値はローカル変数に写して、内側のループで更新する
 				let part_index = row * items.len() + j;
 				let (mut total, mut part) = (sums[j], sums[part_index]);
-				source.data.for_each_any_value(&source.channel, pos, n, correct, |x| {
+				source.data.for_each_value(&source.channel, pos, n, correct, |x| {
 					let x = item.limit(x);
 					total += x;
 					part += x;

@@ -2,7 +2,7 @@
 
 時系列データの表示と解析のアプリケーション [MuFTDR2](https://github.com/hssr0111-lgtm/pub_MuFTDR2) の、計算部を Rust にした版。機能と操作、計算の結果は C++版と同じ。使い方は、C++版の `docs` を見る。
 
-MuFTDR2（C++ / wxWidgets）のコアを、段階的に Rust へ移す。画面は C++ のまま使う。MuFTDR2 の版 0.3.7 に合わせてある。
+MuFTDR2（C++ / wxWidgets）のコアを、段階的に Rust へ移す。画面は C++ のまま使う。MuFTDR2 の版 0.4.0 に合わせてある。
 
 ## 構成
 

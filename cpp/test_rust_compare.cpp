@@ -120,6 +120,9 @@ namespace
 				cond.nContinue	= static_cast<uint32_t>(pick(i % 10 == 0 ? 0 : 1, 4));
 				cond.nSearchNum	= i % 4 == 0 ? pick(1, 20) : 0;
 				cond.bAdd		= pick(0, 1) == 1;
+				// 欠測の前後の検索(Alt+V)。C++のままなので、乱数は使わずに一部のケースで指定する
+				cond.bMissing	= i % 3 == 1;
+				cond.nMissing	= 1 + i % 20;
 				c.aCond.Add(cond);
 			}
 			for (int n = pick(0, 30); n > 0; --n)

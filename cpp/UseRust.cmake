@@ -161,7 +161,7 @@ function(hs_use_rust)
 	foreach(symbol HsDecimate HsStatLimit HsStatAddSegment HsStatFromLines HsStatBetweenLines HsStatSplitPositions HsStatMulti
 			CHsStatResult HsCalcStat CHsIntegResult HsCalcIntegrate
 			HsHist2DCalcBins HsHist2DCalcTick HsHist2DLoad HsHist2DSave CHsHist2DResult HsCalcHist2D
-			HsResolveAutoLineTag HsAutoLineSearch HsAutoLineSearchMulti HsAutoLineSearchValue HsDeleteReadLinesAfter
+			HsResolveAutoLineTag HsAutoLineSearch HsAutoLineSearchMulti HsAutoLineSearchValue HsScanMissing IHsMissingScan HsDeleteReadLinesAfter
 			HsLoadAutoLineCond HsSaveAutoLineCond HsLoadAutoLineCondList HsSaveAutoLineCondList
 			HsDefaultFilterTag HsFilterDeviceName HsApplyFilter CHsNifsq8Decoder CHsNifsq8Encoder CHsDataEdit)
 		target_compile_definitions(hs_core_cpp PRIVATE ${symbol}=${symbol}Cpp)

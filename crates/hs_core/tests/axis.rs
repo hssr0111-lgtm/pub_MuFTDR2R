@@ -192,7 +192,10 @@ fn integ_scales_rows() {
 			integ::scale_rows(&[item], &mut sums);
 			let naive = |from: i64, to: i64| {
 				let rows = (0..40).filter(|&r| (from..to).contains(&axis.row_start(r).max(0)));
-				rows.map(|r| f64::from(raw[r as usize])).sum::<f64>() * axis.steps_per_row()
+				let ch = channel(0);
+				let values = rows.map(|r| f64::from(raw[r as usize]));
+				let valid = values.filter(|&x| x > ch.min_limit && x < ch.max_limit);
+				valid.sum::<f64>() * axis.steps_per_row()
 			};
 			assert_eq!(sums, [naive(5, 75), naive(5, 26), naive(26, 75)]);
 		}

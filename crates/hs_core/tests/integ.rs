@@ -7,7 +7,7 @@
 use hs_core::data::{Channel, DataError, DataType, DataView};
 use hs_core::integ::{self, Item, Source, Steps};
 
-// 換算なしのチャンネル。有効範囲は狭くして、積算では使われないことを確かめる
+// 換算なしのチャンネル。有効範囲は、有限の値の全部
 fn channel(data_type: DataType, delay: i64) -> Channel {
 	Channel {
 		data_type,
@@ -15,8 +15,8 @@ fn channel(data_type: DataType, delay: i64) -> Channel {
 		bit: 0,
 		scale_a: 1.0,
 		scale_b: 0.0,
-		min_limit: 0.0,
-		max_limit: 1.0,
+		min_limit: f64::MIN,
+		max_limit: f64::MAX,
 		delay,
 	}
 }
@@ -58,12 +58,10 @@ fn naive(items: &[Item], start: i64, count: i64, pos: &[i64], types: &[i32], row
 			let Some(Source { data, channel: ch, .. }) = item.source else {
 				continue;
 			};
-			let wide = Channel {
-				min_limit: f64::NEG_INFINITY,
-				max_limit: f64::INFINITY,
-				..ch
-			};
-			let mut x = data.value(&wide, start + y, true).unwrap();
+			let mut x = data.value(&ch, start + y, true).unwrap();
+			if !(x > ch.min_limit && x < ch.max_limit) {
+				continue;
+			}
 			if item.low.is_some_and(|low| x < low) {
 				x = item.low.unwrap();
 			} else if item.high.is_some_and(|high| x > high) {
@@ -76,7 +74,7 @@ fn naive(items: &[Item], start: i64, count: i64, pos: &[i64], types: &[i32], row
 	sums
 }
 
-// 手で計算した値と一致する。有効範囲の外の値も足す
+// 手で計算した値と一致する
 #[test]
 fn known_values() {
 	let raw = [1u8, 2, 3, 4, 5, 6, 7, 8];
@@ -105,7 +103,37 @@ fn known_values() {
 	assert_eq!(sum(&[item(data, ch)], 0, 8, &steps, 4), [36.0, 10.0, 5.0, 21.0]);
 }
 
-// 非数は下限値になり、下限がなければそのまま足す
+// 有効範囲の外の値は足さず、上下限の置き換えもしない。1点もなければ 0
+#[test]
+fn outside_of_range_is_missing() {
+	let raw = [1u8, 2, 3, 4, 5, 6, 7, 8];
+	let data = DataView::new(&raw, 1, 8, 8).unwrap();
+	let ch = Channel {
+		min_limit: 2.0,
+		max_limit: 7.0,
+		..channel(DataType::U8, 0)
+	};
+	let limited = Item {
+		low: Some(3.5),
+		high: Some(5.5),
+		..item(data, ch)
+	};
+	let empty = item(
+		data,
+		Channel {
+			min_limit: 100.0,
+			max_limit: 200.0,
+			..ch
+		},
+	);
+	let steps = Steps::new(&[0, 4], &[0, 1], 3).unwrap();
+	assert_eq!(
+		sum(&[item(data, ch), limited, empty], 0, 8, &steps, 3),
+		[18.0, 3.5 + 4.0 + 5.0 + 5.5, 0.0, 7.0, 7.5, 0.0, 11.0, 10.5, 0.0]
+	);
+}
+
+// 非数と無限大は足さない。下限が非数なら、有効な値は非数になる
 #[test]
 fn not_a_number() {
 	let raw: Vec<u8> = [1.0, f64::NAN, f64::INFINITY]
@@ -130,8 +158,8 @@ fn not_a_number() {
 		&none,
 		1,
 	);
-	assert_eq!(result[0], 1.0 - 5.0 + 10.0);
-	assert!(result[1].is_nan() && result[2].is_nan());
+	assert_eq!(result[..2], [1.0, 1.0]);
+	assert!(result[2].is_nan());
 }
 
 // どこで分けて足しても、1ステップずつ足したものと1ビットも違わない
